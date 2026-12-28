@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/core",
     "crates/formats",
+    "crates/fulltext",
     "crates/app",
     "crates/channel",
     "crates/indexd",

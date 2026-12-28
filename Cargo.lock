@@ -436,6 +436,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "arke-fulltext"
+version = "0.0.0"
+dependencies = [
+ "arke-core",
+ "encoding_rs",
+ "flate2",
+ "lopdf",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "arke-indexd"
 version = "0.15.1"
 dependencies = [
