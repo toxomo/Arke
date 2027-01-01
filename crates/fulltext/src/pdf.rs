@@ -21,10 +21,12 @@
 //! - Text comes in the order the file draws it in; a change of line is a new line.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use lopdf::dictionary;
 use lopdf::{Dictionary, Document, Encoding, LoadOptions, Object, ObjectId};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::cmap::ToUnicode;
 use crate::content::{Lexer, Op, Term};
@@ -60,6 +62,149 @@ pub enum ReadError {
     Encrypted,
     /// `stop` fired.
     Stopped,
+}
+
+/// Where a glyph is on a page: from its left edge `x` and its bottom `y`, `w` wide and `h` tall,
+/// in the page's points, up from the page's bottom-left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    /// Its left edge.
+    pub x: f32,
+    /// Its bottom.
+    pub y: f32,
+    /// How wide it is.
+    pub w: f32,
+    /// How tall it is.
+    pub h: f32,
+}
+
+impl Rect {
+    /// This one and `other` as one.
+    fn with(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self {
+            x,
+            y,
+            w: (self.x + self.w).max(other.x + other.w) - x,
+            h: (self.y + self.h).max(other.y + other.h) - y,
+        }
+    }
+
+    /// How far `other` is from this one, edge to edge: 0 where they touch or overlap.
+    fn gap(self, other: Self) -> f32 {
+        let across = (self.x - other.x - other.w)
+            .max(other.x - self.x - self.w)
+            .max(0.0);
+        let along = (self.y - other.y - other.h)
+            .max(other.y - self.y - self.h)
+            .max(0.0);
+        (across * across + along * along).sqrt()
+    }
+}
+
+/// One page of a PDF with where each character of its text is drawn, to show a search hit
+/// where it is: the page as a viewer shows it, cropped and turned.
+#[derive(Debug, PartialEq)]
+pub struct PageText {
+    /// The page's text, composed as the index keeps it: a `spots` entry for each character.
+    text: String,
+    /// For each character of `text`, where its glyph is in the page's points; `None` for a
+    /// space or a line break the reader put in.
+    spots: Vec<Option<Rect>>,
+    /// The part of the page that is shown.
+    crop: Rect,
+    /// How far the page is turned to be shown: clockwise, in degrees.
+    turn: u16,
+}
+
+impl PageText {
+    /// The page's text, composed as the index keeps it.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The part of the page that is shown, in its points, and how far it is turned to be
+    /// shown: clockwise, in degrees.
+    pub fn frame(&self) -> (Rect, u16) {
+        (self.crop, self.turn)
+    }
+
+    /// Where `needle` is on the page, as it is shown: each place a rectangle or a few, for a
+    /// phrase over the end of a line, from 0 to 1 across the page and down it. Whether a
+    /// character is the needle's is asked as a search asks it: of the lower case.
+    pub fn hits(&self, needle: &str) -> Vec<Rect> {
+        let fold = |c: char| crate::tokenize::lower(c).unwrap_or(c);
+        let needle: Vec<char> = needle.nfkc().map(fold).collect();
+        let text: Vec<char> = self.text.chars().map(fold).collect();
+        let mut found = Vec::new();
+        if needle.is_empty() || needle.len() > text.len() {
+            return found;
+        }
+        let mut from = 0;
+        while let Some(at) = text[from..].windows(needle.len()).position(|w| w == needle) {
+            let at = from + at;
+            found.extend(self.runs(at..at + needle.len()));
+            from = at + needle.len();
+        }
+        found
+    }
+
+    /// The characters in `range` as they are drawn: a rectangle for each run of glyphs that
+    /// touch, on the page as shown.
+    fn runs(&self, range: Range<usize>) -> Vec<Rect> {
+        let mut runs: Vec<Rect> = Vec::new();
+        for &spot in self.spots[range].iter().flatten() {
+            // The glyphs of a word touch, or nearly; another word, or another line, is off.
+            let touches = runs
+                .last()
+                .is_some_and(|last| last.gap(spot) <= 0.5 * last.h.max(spot.h));
+            if touches && let Some(last) = runs.last_mut() {
+                *last = last.with(spot);
+            } else {
+                runs.push(spot);
+            }
+        }
+        runs.into_iter().filter_map(|run| self.shown(run)).collect()
+    }
+
+    /// A rectangle of the page's points in the page as shown: across it and down it, each from
+    /// 0 to 1; `None` for what isn't shown of the page.
+    fn shown(&self, rect: Rect) -> Option<Rect> {
+        let Rect { x, y, w, h } = rect;
+        let (x0, y0) = (self.crop.x, self.crop.y);
+        let (x1, y1) = (x0 + self.crop.w, y0 + self.crop.h);
+        // Clipped to what is shown.
+        let (left, bottom) = (x.max(x0), y.max(y0));
+        let (right, top) = ((x + w).min(x1), (y + h).min(y1));
+        if left >= right || bottom >= top {
+            return None;
+        }
+        let (wide, tall) = (x1 - x0, y1 - y0);
+        // A corner as shown: across and down, in points, from the corner of the part shown.
+        // A quarter turn clockwise takes the page's bottom edge to its shown left, and one the
+        // other way takes its left edge to its shown bottom.
+        let shown = |across: f32, up: f32| match self.turn {
+            90 => (up, across),
+            180 => (wide - across, up),
+            270 => (tall - up, wide - across),
+            _ => (across, tall - up),
+        };
+        let ((al, dl), (ar, dr)) = (shown(left - x0, bottom - y0), shown(right - x0, top - y0));
+        let (left, right) = (al.min(ar), al.max(ar));
+        let (top, bottom) = (dl.min(dr), dl.max(dr));
+        // The page on its side is shown wider than tall.
+        let (wide, tall) = if self.turn.is_multiple_of(180) {
+            (wide, tall)
+        } else {
+            (tall, wide)
+        };
+        Some(Rect {
+            x: left / wide,
+            y: top / tall,
+            w: (right - left) / wide,
+            h: (bottom - top) / tall,
+        })
+    }
 }
 
 /// An affine matrix as PDFs write them: a row vector `[x y 1]` times `[a b c d e f]`.
@@ -586,6 +731,11 @@ struct Walker<'a, 's> {
     ops: usize,
     stop: &'s mut dyn FnMut() -> bool,
     stopped: bool,
+    /// Whether where each character is drawn is noted too ([`Self::spots`]).
+    locate: bool,
+    /// For each character of `text`, where its glyph is on the page; `None` for a space or a
+    /// line break the reader put in. Kept only when [`Self::locate`].
+    spots: Vec<Option<Rect>>,
 }
 
 impl<'a, 's> Walker<'a, 's> {
@@ -594,6 +744,7 @@ impl<'a, 's> Walker<'a, 's> {
         fonts: Fonts<'a>,
         known: &'s mut Known<'a>,
         stop: &'s mut dyn FnMut() -> bool,
+        locate: bool,
     ) -> Self {
         Self {
             doc,
@@ -610,6 +761,8 @@ impl<'a, 's> Walker<'a, 's> {
             ops: 0,
             stop,
             stopped: false,
+            locate,
+            spots: Vec::new(),
         }
     }
 
@@ -759,8 +912,7 @@ impl<'a, 's> Walker<'a, 's> {
         // The line is over: the next string on a baseline of its own starts the next one.
         self.base = None;
         if !self.text.is_empty() && !self.text.ends_with('\n') {
-            self.text.push('\n');
-            self.last = Some('\n');
+            self.push('\n');
         }
     }
 
@@ -775,9 +927,14 @@ impl<'a, 's> Walker<'a, 's> {
         // before it drawn again is asked of all of it. The text matrix moves on as the glyphs
         // would, whether the string is written or not.
         self.units.clear();
+        // When asked where each character is: each code's box, and where its characters begin.
+        let mut codes: Vec<(Rect, usize)> = Vec::new();
         let mut rest = bytes;
         while let Some((code, len)) = next_code(font.as_deref(), rest) {
             rest = &rest[len..];
+            if self.locate {
+                codes.push((self.glyph_box(code, len), self.units.len()));
+            }
             match font.as_deref() {
                 Some(font) => font.decode(code, len, &mut self.units),
                 // No font to read it with: the bytes are most likely Latin text.
@@ -798,7 +955,9 @@ impl<'a, 's> Walker<'a, 's> {
             along: self.along(),
             written: 0,
         };
-        let (said, high) = spell(&self.units, self.high);
+        let units = std::mem::take(&mut self.units);
+        let was_high = self.high;
+        let (said, high) = spell(&units, was_high);
         // The text before it, drawn where it was and saying what it said: again, for bold or
         // for a shadow, and not a second time in the text.
         if Self::again(before, now, &said, &self.text) {
@@ -807,8 +966,33 @@ impl<'a, 's> Walker<'a, 's> {
         // With the pen where the last string left it, what separates this one from it.
         self.separate(x, y, height, said.chars().next());
         self.high = high;
-        for c in said.chars() {
-            self.push(c);
+        if self.locate {
+            // Each character is where the code, or codes, it was decoded from is drawn.
+            let total = units.len();
+            let mut at = 0;
+            let mut put = |c: char, units: Range<usize>| {
+                if units.is_empty() {
+                    self.push_at(c, None);
+                    return;
+                }
+                let mut spot: Option<Rect> = None;
+                while let Some(&(glyph, from)) = codes.get(at) {
+                    at += 1;
+                    let to = codes.get(at).map_or(total, |next| next.1);
+                    if from < units.end && units.start < to {
+                        spot = Some(spot.map_or(glyph, |spot| spot.with(glyph)));
+                    }
+                    if to >= units.end {
+                        break;
+                    }
+                }
+                self.push_at(c, spot);
+            };
+            spell_spans(&units, was_high, &mut put);
+        } else {
+            for c in said.chars() {
+                self.push(c);
+            }
         }
         self.pen = Some(Pen {
             written: said.chars().count(),
@@ -848,18 +1032,58 @@ impl<'a, 's> Walker<'a, 's> {
 
     /// Moves past the glyph `code`, of `len` bytes.
     fn advance(&mut self, code: u32, len: usize) {
+        let step = self.step(code, len);
+        self.state.tm = Matrix::translate(step, 0.0).then(self.state.tm);
+    }
+
+    /// How far the glyph `code`, of `len` bytes, carries the text on, in the text space's units.
+    fn step(&self, code: u32, len: usize) -> f32 {
         let state = &self.state;
         let word = if len == 1 && code == u32::from(b' ') {
             state.word_spacing
         } else {
             0.0
         };
-        let step = (state.font.as_ref().map_or(0.5, |font| font.advance(code)) * state.size
+        (state.font.as_ref().map_or(0.5, |font| font.advance(code)) * state.size
             + state.char_spacing
             + word)
             * state.scale
-            / 100.0;
-        self.state.tm = Matrix::translate(step, 0.0).then(self.state.tm);
+            / 100.0
+    }
+
+    /// Where the glyph `code`, of `len` bytes, is drawn from where the text is now: as far as it
+    /// carries the text on, from a fifth of its height under its baseline to four fifths over.
+    fn glyph_box(&self, code: u32, len: usize) -> Rect {
+        const UNDER: f32 = -0.2;
+        const OVER: f32 = 0.8;
+        let place = self.state.tm.then(self.state.ctm);
+        let (x, y) = place.apply(0.0, 0.0);
+        // The way the glyph carries on, and which way is up for the text, in the page's space.
+        let step = self.step(code, len);
+        let along = (place.a * step, place.b * step);
+        let tall = self.state.size.abs();
+        let corner = |along_by: f32, up_by: f32| {
+            (
+                x + along.0 * along_by + place.c * tall * up_by,
+                y + along.1 * along_by + place.d * tall * up_by,
+            )
+        };
+        let points = [
+            corner(0.0, UNDER),
+            corner(1.0, UNDER),
+            corner(0.0, OVER),
+            corner(1.0, OVER),
+        ];
+        let left = points.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+        let bottom = points.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+        let right = points.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+        let top = points.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        Rect {
+            x: left,
+            y: bottom,
+            w: right - left,
+            h: top - bottom,
+        }
     }
 
     /// What separates the text about to be written at `(x, y)`, whose glyphs are `height`
@@ -909,6 +1133,17 @@ impl<'a, 's> Walker<'a, 's> {
     fn push(&mut self, c: char) {
         self.text.push(c);
         self.last = Some(c);
+        if self.locate {
+            self.spots.push(None);
+        }
+    }
+
+    /// [`Self::push`] for a character drawn at `spot`.
+    fn push_at(&mut self, c: char, spot: Option<Rect>) {
+        self.push(c);
+        if let Some(last) = self.spots.last_mut() {
+            *last = spot;
+        }
     }
 
     /// A form XObject: its own matrix, resources and text state, in the page's text.
@@ -987,29 +1222,51 @@ fn next_code(font: Option<&Font<'_>>, bytes: &[u8]) -> Option<(u32, usize)> {
 /// end is given back to wait for the next glyph.
 fn spell(units: &[u16], high: Option<u16>) -> (String, Option<u16>) {
     let mut said = String::new();
-    let mut say = |c: char| said.push(if c.is_control() { ' ' } else { c });
+    let pending = spell_spans(units, high, |c, _| said.push(c));
+    (said, pending)
+}
+
+/// [`spell`], giving each character with the units of `units` it was made of: none, for the
+/// half of a character that came with the glyph before.
+fn spell_spans(
+    units: &[u16],
+    high: Option<u16>,
+    mut say: impl FnMut(char, Range<usize>),
+) -> Option<u16> {
+    let mut said = |at: Range<usize>, c: char| say(if c.is_control() { ' ' } else { c }, at);
     let low = |unit: &u16| (0xDC00..=0xDFFF).contains(unit);
-    let mut rest = units.iter().copied().peekable();
-    let mut pending = high;
-    if let Some(high) = pending.take() {
-        match rest.next_if(low) {
-            Some(unit) => say(paired(high, unit)),
-            None => say(REPLACEMENT),
+    let mut at = 0;
+    if let Some(high) = high {
+        match units.first().copied().filter(low) {
+            Some(unit) => {
+                said(0..1, paired(high, unit));
+                at = 1;
+            }
+            None => said(0..0, REPLACEMENT),
         }
     }
-    while let Some(unit) = rest.next() {
+    while at < units.len() {
+        let unit = units[at];
         if (0xD800..=0xDBFF).contains(&unit) {
-            match rest.next_if(low) {
-                Some(other) => say(paired(unit, other)),
+            match units.get(at + 1).copied().filter(low) {
+                Some(other) => {
+                    said(at..at + 2, paired(unit, other));
+                    at += 2;
+                    continue;
+                }
                 // Nothing more came: it waits for the next glyph.
-                None if rest.peek().is_none() => pending = Some(unit),
-                None => say(REPLACEMENT),
+                None if at + 1 == units.len() => return Some(unit),
+                None => said(at..at + 1, REPLACEMENT),
             }
         } else {
-            say(char::from_u32(u32::from(unit)).unwrap_or(REPLACEMENT));
+            said(
+                at..at + 1,
+                char::from_u32(u32::from(unit)).unwrap_or(REPLACEMENT),
+            );
         }
+        at += 1;
     }
-    (said, pending)
+    None
 }
 
 /// The move from where the text at `pen` ended to `(x, y)`: along the way that text went, and
@@ -1263,7 +1520,10 @@ pub fn page_texts(bytes: &[u8], stop: &mut dyn FnMut() -> bool) -> Result<Vec<St
         if stop() {
             return Err(ReadError::Stopped);
         }
-        texts.push(page_text(&doc, page, &mut known, stop).unwrap_or_default());
+        texts.push(
+            page_text(&doc, page, &mut known, stop, false)
+                .map_or_else(String::default, |(text, _)| text),
+        );
     }
     // A mended file whose pages say nothing lost what they draw with, as its fonts: there is
     // nothing of it to index, and it says so rather than pass for a document read.
@@ -1273,13 +1533,142 @@ pub fn page_texts(bytes: &[u8], stop: &mut dyn FnMut() -> bool) -> Result<Vec<St
     Ok(texts)
 }
 
-/// The text of one page, in the order the page draws it in.
+/// Page `page` (from 0) of the PDF in `bytes`: its text, and where each character of it is
+/// drawn, to show a search hit in its place.
+pub fn page_text_at(bytes: &[u8], page: usize) -> Result<PageText, ReadError> {
+    if bytes.len() as u64 > MAX_FILE || !is_pdf(bytes) {
+        return Err(ReadError::Unreadable);
+    }
+    let Some((doc, _)) = load(bytes) else {
+        return Err(ReadError::Unreadable);
+    };
+    // Still encrypted after loading: the empty password didn't open it.
+    if doc.is_encrypted() {
+        return Err(ReadError::Encrypted);
+    }
+    let Some((_, id)) = doc.get_pages().into_iter().nth(page) else {
+        return Err(ReadError::Unreadable);
+    };
+    let (crop, turn) = page_frame(&doc, id);
+    let (text, spots) = page_text(&doc, id, &mut HashMap::new(), &mut || false, true)
+        .ok_or(ReadError::Unreadable)?;
+    // Composed as the index keeps it: what a character comes to keeps its place.
+    let mut composed = String::with_capacity(text.len());
+    let mut placed = Vec::with_capacity(spots.len());
+    for (c, spot) in text.chars().zip(spots) {
+        for c in c.nfkc() {
+            composed.push(c);
+            placed.push(spot);
+        }
+    }
+    Ok(PageText {
+        text: composed,
+        spots: placed,
+        crop,
+        turn,
+    })
+}
+
+/// The page's box as a viewer shows it, and how far it is turned to be shown: clockwise, in
+/// degrees, one of 0, 90, 180 and 270.
+fn page_frame(doc: &Document, page: ObjectId) -> (Rect, u16) {
+    // Letter, for a page that says nothing of its size.
+    const LETTER: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 612.0,
+        h: 792.0,
+    };
+    let media = inherited(doc, page, b"MediaBox")
+        .and_then(box_of)
+        .unwrap_or(LETTER);
+    let crop = inherited(doc, page, b"CropBox")
+        .and_then(box_of)
+        .unwrap_or(media);
+    let turn = inherited(doc, page, b"Rotate")
+        .and_then(|rotate| rotate.as_i64().ok())
+        .unwrap_or(0)
+        .rem_euclid(360);
+    let turn = u16::try_from(turn).unwrap_or(0);
+    (crop, turn)
+}
+
+/// The page's own `key`, or the one it has from the pages above it in the tree.
+fn inherited(doc: &Document, page: ObjectId, key: &[u8]) -> Option<Object> {
+    let mut at = page;
+    for _ in 0..64 {
+        let dict = doc.get_dictionary(at).ok()?;
+        if let Ok(found) = dict.get(key) {
+            return Some(found.clone());
+        }
+        at = parent_of(doc, at)?;
+    }
+    None
+}
+
+/// The node above `page` in the page tree: the one it names, or else the one under the catalog
+/// that lists it, for a file that leaves the link out.
+fn parent_of(doc: &Document, page: ObjectId) -> Option<ObjectId> {
+    if let Ok(Object::Reference(parent)) = doc.get_dictionary(page).ok()?.get(b"Parent") {
+        return Some(*parent);
+    }
+    let mut below = vec![
+        doc.catalog()
+            .ok()?
+            .get(b"Pages")
+            .ok()?
+            .as_reference()
+            .ok()?,
+    ];
+    while let Some(node) = below.pop() {
+        let Object::Array(kids) = doc.get_dictionary(node).ok()?.get(b"Kids").ok()? else {
+            return None;
+        };
+        let kids: Vec<ObjectId> = kids
+            .iter()
+            .filter_map(|kid| kid.as_reference().ok())
+            .collect();
+        for kid in kids {
+            if kid == page {
+                return Some(node);
+            }
+            below.push(kid);
+        }
+    }
+    None
+}
+
+/// The rectangle an array `[x0 y0 x1 y1]` names, from whichever corner it starts.
+fn box_of(object: Object) -> Option<Rect> {
+    let sides: Vec<f32> = object
+        .as_array()
+        .ok()?
+        .iter()
+        .map(|side| side.as_f32().ok())
+        .collect::<Option<_>>()?;
+    let [x0, y0, x1, y1] = <[f32; 4]>::try_from(sides).ok()?;
+    let (x, w) = if x0 <= x1 {
+        (x0, x1 - x0)
+    } else {
+        (x1, x0 - x1)
+    };
+    let (y, h) = if y0 <= y1 {
+        (y0, y1 - y0)
+    } else {
+        (y1, y0 - y1)
+    };
+    Some(Rect { x, y, w, h })
+}
+
+/// The text of one page, in the order the page draws it in, and with `locate` where each of
+/// its characters is drawn.
 fn page_text<'a>(
     doc: &'a Document,
     page: ObjectId,
     known: &mut Known<'a>,
     stop: &mut dyn FnMut() -> bool,
-) -> Option<String> {
+    locate: bool,
+) -> Option<(String, Vec<Option<Rect>>)> {
     let (own, inherited) = doc.get_page_resources(page).ok()?;
     let mut resources: Vec<&Dictionary> = own.into_iter().collect();
     resources.extend(
@@ -1293,9 +1682,9 @@ fn page_text<'a>(
         fonts.extend(fonts_in(doc, res, known));
     }
     let content = doc.get_page_content_with_limit(page, MAX_STREAM).ok()?;
-    let mut walker = Walker::new(doc, fonts, known, stop);
+    let mut walker = Walker::new(doc, fonts, known, stop, locate);
     walker.walk(&mut Lexer::new(&content), &resources, 0);
-    (!walker.stopped).then_some(walker.text)
+    (!walker.stopped).then_some((walker.text, walker.spots))
 }
 
 #[cfg(test)]
@@ -1912,5 +2301,228 @@ mod tests {
             ),
             Err(ReadError::Stopped)
         );
+    }
+
+    /// The first page of a PDF, with where each of its characters is.
+    fn locate(bytes: &[u8]) -> PageText {
+        page_text_at(bytes, 0).expect("a PDF that reads")
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.001
+    }
+
+    #[test]
+    fn each_character_is_where_its_glyph_is_drawn() {
+        // Helvetica without widths: every glyph 5 wide at the size 10.
+        let page = locate(&helvetica("BT /F1 10 Tf 72 700 Td (Hello) Tj ET"));
+        assert_eq!(page.text(), "Hello");
+        let spots: Vec<Rect> = page
+            .spots
+            .iter()
+            .map(|spot| spot.expect("a glyph"))
+            .collect();
+        assert_eq!(spots.len(), 5);
+        for (at, spot) in spots.iter().enumerate() {
+            assert!(near(spot.x, 72.0 + 5.0 * at as f32), "{spot:?}");
+            assert!(near(spot.w, 5.0), "{spot:?}");
+            // From a fifth of its height under its baseline to four fifths over.
+            assert!(near(spot.y, 698.0), "{spot:?}");
+            assert!(near(spot.h, 10.0), "{spot:?}");
+        }
+        // A space the reader puts in, and a line break, are nowhere.
+        let page = locate(&helvetica(
+            "BT /F1 10 Tf 72 700 Td (Hello) Tj 30 0 Td (World) Tj 0 -20 Td (again) Tj ET",
+        ));
+        assert_eq!(page.text(), "Hello World\nagain");
+        assert_eq!(page.spots.len(), 17);
+        assert_eq!((page.spots[5], page.spots[11]), (None, None));
+        // A move is from the start of the line, as "World" was: "again" is under its "W".
+        let again = page.spots[12].expect("a glyph");
+        assert!(near(again.x, 102.0) && near(again.y, 678.0), "{again:?}");
+    }
+
+    #[test]
+    fn a_hit_is_shown_where_it_is_drawn() {
+        let page = locate(&helvetica(
+            "BT /F1 10 Tf 100 700 Td (the needle) Tj 0 -20 Td (and the needle again) Tj ET",
+        ));
+        assert_eq!(page.text(), "the needle\nand the needle again");
+        // Letter, 612 by 792, shown whole and not turned: across and down, each from 0 to 1.
+        // A space drawn as a glyph is one with its word.
+        let hits = page.hits("NEEDLE");
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert!(
+            near(hits[0].x, 120.0 / 612.0) && near(hits[0].w, 30.0 / 612.0),
+            "{hits:?}"
+        );
+        assert!(
+            near(hits[0].y, 84.0 / 792.0) && near(hits[0].h, 10.0 / 792.0),
+            "{hits:?}"
+        );
+        assert!(
+            near(hits[1].x, 140.0 / 612.0) && near(hits[1].y, 104.0 / 792.0),
+            "{hits:?}"
+        );
+        let whole = page.hits("the needle again");
+        assert_eq!(whole.len(), 1, "{whole:?}");
+        assert!(near(whole[0].x, 120.0 / 612.0) && near(whole[0].w, 80.0 / 612.0));
+        assert!(page.hits("nothing").is_empty());
+        assert!(page.hits("").is_empty());
+        // Over a space the reader put in, between two strings set apart, a phrase is two runs:
+        // "the" ends at 87 and "needle" starts at 102.
+        let page = locate(&helvetica(
+            "BT /F1 10 Tf 72 700 Td (the) Tj 30 0 Td (needle) Tj ET",
+        ));
+        assert_eq!(page.text(), "the needle");
+        let hits = page.hits("the needle");
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert!(near(hits[0].x, 72.0 / 612.0) && near(hits[0].w, 15.0 / 612.0));
+        assert!(near(hits[1].x, 102.0 / 612.0) && near(hits[1].w, 30.0 / 612.0));
+        // Set so close that the glyphs nearly touch, they are one run.
+        let page = locate(&helvetica(
+            "BT /F1 10 Tf 72 700 Td (the) Tj 18 0 Td (needle) Tj ET",
+        ));
+        let hits = page.hits("the needle");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(near(hits[0].x, 72.0 / 612.0) && near(hits[0].w, 48.0 / 612.0));
+    }
+
+    #[test]
+    fn a_character_made_of_two_keeps_the_place_of_its_glyph() {
+        // A glyph whose map says it is the "fi" ligature, composed to two characters.
+        let mut pdf = Pdf::new();
+        let font = pdf.cid_font(&[(1, '\u{fb01}', 500), (2, 'n', 500), (3, 'e', 500)]);
+        let page = pdf.page("BT /F2 10 Tf 72 700 Td <000100020003> Tj ET", one(&font));
+        let page = page_text_at(&pdf.finish(&[page]), 0).expect("a PDF that reads");
+        assert_eq!(page.text(), "fine");
+        assert_eq!(page.spots.len(), 4);
+        assert_eq!(page.spots[0], page.spots[1]);
+        let hits = page.hits("in");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(near(hits[0].x, 72.0 / 612.0) && near(hits[0].w, 10.0 / 612.0));
+    }
+
+    #[test]
+    fn a_page_cropped_and_turned_is_shown_as_it_is() {
+        // The page says nothing of its box or its turn: the pages node above it does, which it
+        // names as files do, or doesn't, as a file mended by hand may not.
+        let page_turned = |turn: i64, link: bool| {
+            let mut pdf = Pdf::new();
+            let font = pdf.simple_font();
+            let stream = pdf.0.add_object(Stream::new(
+                dictionary! {},
+                b"BT /F1 10 Tf 300 700 Td (Hello) Tj ET".to_vec(),
+            ));
+            let page = pdf.0.add_object(dictionary! {
+                "Type" => "Page", "Contents" => stream,
+                "Resources" => dictionary! { "Font" => named(one(&font)) },
+            });
+            let tree = pdf.0.add_object(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1,
+                "MediaBox" => numbers(&[100.0, 100.0, 712.0, 892.0]),
+                "CropBox" => numbers(&[200.0, 200.0, 612.0, 892.0]),
+                "Rotate" => turn,
+            });
+            if link && let Some(Object::Dictionary(page)) = pdf.0.objects.get_mut(&page) {
+                page.set("Parent", tree);
+            }
+            page_text_at(&pdf.finish_tree(tree), 0).expect("a PDF that reads")
+        };
+        // "Hello" at (300, 700) is 100 across and 498 up in the part shown, 412 by 692, and
+        // 25 wide and 10 tall. Turned, the part is 692 by 412: the text runs down the page, and
+        // what was its height is its width.
+        let (over, down) = (412.0, 692.0);
+        let places = [
+            (
+                0,
+                Rect {
+                    x: 100.0 / over,
+                    y: 184.0 / down,
+                    w: 25.0 / over,
+                    h: 10.0 / down,
+                },
+            ),
+            (
+                90,
+                Rect {
+                    x: 498.0 / down,
+                    y: 100.0 / over,
+                    w: 10.0 / down,
+                    h: 25.0 / over,
+                },
+            ),
+            (
+                180,
+                Rect {
+                    x: 287.0 / over,
+                    y: 498.0 / down,
+                    w: 25.0 / over,
+                    h: 10.0 / down,
+                },
+            ),
+            (
+                270,
+                Rect {
+                    x: 184.0 / down,
+                    y: 287.0 / over,
+                    w: 10.0 / down,
+                    h: 25.0 / over,
+                },
+            ),
+        ];
+        for (turn, place) in places {
+            for link in [true, false] {
+                let shown = page_turned(turn, link);
+                assert_eq!(shown.turn, u16::try_from(turn).expect("a quarter or less"));
+                assert_eq!(
+                    shown.crop,
+                    Rect {
+                        x: 200.0,
+                        y: 200.0,
+                        w: over,
+                        h: down
+                    }
+                );
+                let hits = shown.hits("hello");
+                assert_eq!(hits.len(), 1, "{hits:?}");
+                let hit = hits[0];
+                assert!(
+                    near(hit.x, place.x)
+                        && near(hit.y, place.y)
+                        && near(hit.w, place.w)
+                        && near(hit.h, place.h),
+                    "{hit:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_outside_the_part_shown_is_not_a_hit() {
+        let mut pdf = Pdf::new();
+        let font = pdf.simple_font();
+        let stream = pdf.0.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 10 Tf 90 700 Td (Hello) Tj ET".to_vec(),
+        ));
+        let page = pdf.0.add_object(dictionary! {
+            "Type" => "Page", "Contents" => stream,
+            "Resources" => dictionary! { "Font" => named(one(&font)) },
+            "MediaBox" => numbers(&[100.0, 0.0, 612.0, 792.0]),
+        });
+        let bytes = pdf.finish(&[page]);
+        let shown = page_text_at(&bytes, 0).expect("a PDF that reads");
+        assert_eq!(shown.text(), "Hello");
+        // Drawn from 90, under the box's left edge at 100: the two first glyphs aren't shown,
+        // and the rest starts at the edge.
+        let hits = shown.hits("Hello");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(
+            near(hits[0].x, 0.0) && near(hits[0].w, 15.0 / 512.0),
+            "{hits:?}"
+        );
+        // A page that isn't there isn't read.
+        assert_eq!(page_text_at(&bytes, 1).err(), Some(ReadError::Unreadable));
     }
 }
