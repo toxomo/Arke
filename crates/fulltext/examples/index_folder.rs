@@ -8,13 +8,14 @@
 //! ```text
 //! cargo run -p arke-fulltext --example index_folder -- <folder> [--text-files=off]
 //!     [--compare <index.json.gz>] [--sample=<part of a document's name>]
-//!     [--only=<part of a file's name>] [query...]
+//!     [--only=<part of a file's name>] [--page=<n, from 1>] [query...]
 //! ```
 //!
 //! With `--compare`, the text read here is set against what PDF Manager's pdf.js read from the
 //! same files (its `index.json.gz`): characters and words per document, words run together and
 //! letters cut loose, and with `--sample`, a page of one document from both. With `--only`,
-//! just the files whose name has that part are read, to look at a few closely.
+//! just the files whose name has that part are read, to look at a few closely; `--page` shows
+//! one page of each.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -38,6 +39,8 @@ struct Ask {
     sample: Option<String>,
     /// Part of a file's name: only the files with it are read.
     only: Option<String>,
+    /// A page of the files read with `only`, from 1: its text is shown.
+    page: Option<usize>,
     queries: Vec<String>,
 }
 
@@ -46,7 +49,8 @@ impl Ask {
     fn of_args() -> Option<Self> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let usage = "usage: index_folder <folder> [--text-files=off] [--compare <index.json.gz>] \
-                     [--sample=<part of a document's name>] [--only=<part of a file's name>] [query...]";
+                     [--sample=<part of a document's name>] [--only=<part of a file's name>] \
+                     [--page=<n, from 1>] [query...]";
         let Some(folder) = args.iter().find(|arg| !arg.starts_with("--")) else {
             println!("{usage}");
             return None;
@@ -77,6 +81,7 @@ impl Ask {
             compare,
             sample: part("--sample="),
             only: part("--only="),
+            page: part("--page=").and_then(|page| page.parse().ok()),
             queries,
         })
     }
@@ -315,6 +320,12 @@ fn a_few(ask: &Ask, found: &[build::Found]) -> Result<(), Box<dyn Error>> {
                 .as_ref()
                 .map_or_else(String::new, |why| format!("  unreadable: {why}"))
         );
+        if let Some(page) = ask.page
+            && let Some(text) = doc.text.split(PAGE_BREAK).nth(page.saturating_sub(1))
+        {
+            let shown: String = text.chars().take(900).collect();
+            println!("{}: page {page}:\n{shown}", doc.path);
+        }
     }
     if let Some(old) = &ask.compare {
         compare_with(Path::new(old), &documents, ask.sample.as_deref())?;

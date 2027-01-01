@@ -169,6 +169,9 @@ enum Rest<'a> {
     Bytes(Encoding<'a>),
     /// As UTF-16: the two predefined CMaps whose codes are Unicode.
     Utf16,
+    /// As the numbers of the glyphs of Arial: a font embedded whole whose codes say nothing
+    /// else still has its glyphs where every TrueType font's printable ASCII is.
+    Glyphs,
     /// Not at all: they are glyph numbers.
     Nothing,
 }
@@ -187,12 +190,16 @@ impl<'a> Font<'a> {
             .and_then(Object::as_name)
             .is_ok_and(|subtype| subtype == b"Type0")
         {
+            let rest = if numbered_glyphs(dict) {
+                Rest::Nothing
+            } else {
+                dict.get_font_encoding_with_limit(doc, MAX_STREAM)
+                    .ok()
+                    .map_or(Rest::Nothing, Rest::Bytes)
+            };
             return Self {
                 map,
-                rest: dict
-                    .get_font_encoding_with_limit(doc, MAX_STREAM)
-                    .ok()
-                    .map_or(Rest::Nothing, Rest::Bytes),
+                rest,
                 code_len: 1,
                 widths: simple_widths(doc, dict),
             };
@@ -204,13 +211,16 @@ impl<'a> Font<'a> {
             (Some(map), false) => map.shortest().unwrap_or(2),
             _ => 2,
         };
+        let rest = if encoded(dict, &[b"UniGB-UCS2-H", b"UniGB-UTF16-H"]) {
+            Rest::Utf16
+        } else if identity && map.is_none() && arial_whole(doc, dict) {
+            Rest::Glyphs
+        } else {
+            Rest::Nothing
+        };
         Self {
             map,
-            rest: if encoded(dict, &[b"UniGB-UCS2-H", b"UniGB-UTF16-H"]) {
-                Rest::Utf16
-            } else {
-                Rest::Nothing
-            },
+            rest,
             code_len,
             widths: cid_widths(doc, dict),
         }
@@ -266,9 +276,114 @@ impl<'a> Font<'a> {
                     out.push(unit);
                 }
             }
+            Rest::Glyphs => {
+                // The glyph that follows `.notdef`, `.null` and `nonmarkingreturn` is the
+                // space, and the printable ASCII goes on from there in its order.
+                if let Ok(code) = u8::try_from(code)
+                    && (3..=97).contains(&code)
+                {
+                    out.push(u16::from(code - 3 + b' '));
+                }
+            }
             Rest::Nothing => {}
         }
     }
+}
+
+/// Whether a simple font's codes are the numbers of a subset's glyphs, which say nothing. As a
+/// CAD program's PDF driver writes them: the font embedded as a subset, with no map and no
+/// encoding, and its first code below the space a character code starts at. Read as the
+/// standard encoding, they would come out as characters that aren't there.
+fn numbered_glyphs(font: &Dictionary) -> bool {
+    if font.has(b"ToUnicode") || font.has(b"Encoding") {
+        return false;
+    }
+    let subset = font
+        .get(b"BaseFont")
+        .ok()
+        .and_then(|base| base.as_name().ok())
+        .is_some_and(|base| base.contains(&b'+'));
+    let first = font
+        .get(b"FirstChar")
+        .ok()
+        .and_then(|first| first.as_i64().ok());
+    subset && first.is_none_or(|first| first < i64::from(b' '))
+}
+
+/// Whether the font is Arial embedded whole. Its codes, which say nothing else, are then the
+/// numbers of Arial's glyphs, in the order they have in every TrueType font for the printable
+/// ASCII. One parts list was made this way, with no map for its fonts: PDF.js reads it as the
+/// numbers themselves.
+fn arial_whole(doc: &Document, font: &Dictionary) -> bool {
+    let base = font
+        .get(b"BaseFont")
+        .ok()
+        .and_then(|base| base.as_name().ok())
+        .unwrap_or_default();
+    // The subset's tag goes: `ABCDEF+Arial-BoldMT`.
+    let name = base
+        .iter()
+        .rposition(|&byte| byte == b'+')
+        .and_then(|at| base.get(at + 1..))
+        .unwrap_or(base);
+    // And the rest of the name: `Arial-BoldMT`, `Arial,Bold`.
+    let family = name
+        .split(|&byte| byte == b'-' || byte == b',')
+        .next()
+        .unwrap_or_default();
+    if ![b"arial".as_slice(), b"arialmt", b"arialnarrow"]
+        .iter()
+        .any(|known| family.eq_ignore_ascii_case(known))
+    {
+        return false;
+    }
+    let Some(descendant) = descendant(doc, font) else {
+        return false;
+    };
+    // Glyph numbers that stand for outlines of their own: not mapped on to others.
+    let own = match descendant.get(b"CIDToGIDMap") {
+        Ok(Object::Name(name)) => name == b"Identity",
+        Err(_) => true,
+        _ => false,
+    };
+    let program = descendant
+        .get_deref(b"FontDescriptor", doc)
+        .ok()
+        .and_then(|described| described.as_dict().ok())
+        .and_then(|described| described.get(b"FontFile2").ok())
+        .and_then(|file| file.as_reference().ok())
+        .and_then(|id| doc.get_object(id).ok())
+        .and_then(|object| object.as_stream().ok())
+        .and_then(|stream| stream.get_plain_content_with_limit(MAX_STREAM).ok());
+    own && program.is_some_and(|program| glyphs_in(&program) >= 258)
+}
+
+/// How many glyphs the TrueType program has, from its `maxp` table; 0 if it has none.
+fn glyphs_in(program: &[u8]) -> u32 {
+    let Some(header) = program.get(..12) else {
+        return 0;
+    };
+    let u16_at = |bytes: &[u8]| u16::from_be_bytes([bytes[0], bytes[1]]);
+    let u32_at = |bytes: &[u8]| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    for table in 0..u16_at(&header[4..]) {
+        let Some(entry) = program
+            .get(12 + usize::from(table) * 16..)
+            .and_then(|rest| rest.get(..16))
+        else {
+            break;
+        };
+        if &entry[..4] == b"maxp" {
+            let start = u32_at(&entry[8..]) as usize;
+            let Some(maxp) = program.get(start..).and_then(|rest| rest.get(..6)) else {
+                break;
+            };
+            // Version 1.0 counts its glyphs from the fourth byte on, 0.5 (CFF outlines) from
+            // the second.
+            let at = if u32_at(maxp) == 0x0000_5000 { 2 } else { 4 };
+            return u32::from(u16_at(&maxp[at..]));
+        }
+    }
+    0
 }
 
 /// Whether the font's `/Encoding` is one of `names`.
@@ -1312,6 +1427,33 @@ mod tests {
             Face(b"Fm1".to_vec(), id)
         }
 
+        /// A Type0 font with no map, called `base` and embedding `program` as a TrueType
+        /// font, if it has one: its codes are glyph numbers.
+        fn bare_font(&mut self, base: &str, program: Option<&[u8]>) -> Face {
+            let mut described = dictionary! { "Type" => "FontDescriptor", "FontName" => base };
+            if let Some(bytes) = program {
+                described.set(
+                    "FontFile2",
+                    self.0
+                        .add_object(Stream::new(dictionary! {}, bytes.to_vec())),
+                );
+            }
+            let descendant = self.0.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => base,
+                "CIDSystemInfo" => dictionary! {
+                    "Registry" => "Adobe", "Ordering" => "Identity", "Supplement" => 0,
+                },
+                "DW" => 1000,
+                "FontDescriptor" => described,
+            });
+            let id = self.0.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type0", "BaseFont" => base,
+                "Encoding" => "Identity-H",
+                "DescendantFonts" => Object::Array(vec![Object::Reference(descendant)]),
+            });
+            Face(b"F2".to_vec(), id)
+        }
+
         /// One page that draws `content` with `fonts`.
         fn page(&mut self, content: &str, fonts: &[Face]) -> ObjectId {
             self.page_in(content, dictionary! { "Font" => named(fonts) })
@@ -1520,6 +1662,63 @@ mod tests {
         let numbers_page = pdf.page("BT /F2 10 Tf 72 700 Td <0021> Tj ET", one(&numbers));
         // Glyph numbers without a map say nothing: not garbage.
         assert_eq!(read(&pdf.finish(&[mapped_page, numbers_page])), ["A B", ""]);
+    }
+
+    /// A TrueType program that says it has `glyphs` glyphs, and nothing else: enough for the
+    /// reader to tell a font embedded whole from a subset.
+    fn truetype(glyphs: u16) -> Vec<u8> {
+        // The header, and the table directory's one entry: `maxp` at 28, six bytes long.
+        let mut program = vec![0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        program.extend_from_slice(b"maxp");
+        program.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 28, 0, 0, 0, 6]);
+        // The table: version 1.0, which counts its glyphs from the fourth byte on.
+        program.extend_from_slice(&[0, 1, 0, 0]);
+        program.extend_from_slice(&glyphs.to_be_bytes());
+        program
+    }
+
+    #[test]
+    fn an_arial_embedded_whole_without_a_map_reads_as_its_glyphs() {
+        let whole = truetype(3421);
+        let subset = truetype(90);
+        let drawn = "BT /F2 10 Tf 72 700 Td <0025 0019 0011 0024 0055 0011 0062 0025> Tj ET";
+        // B 6 . A r . (nothing: beyond the printable ASCII) B.
+        let mut pdf = Pdf::new();
+        let arial = pdf.bare_font("MKONNO+Arial-BoldMT", Some(&whole));
+        let other = pdf.bare_font("MBBCIN+Wingdings-Regular", Some(&whole));
+        let unembedded = pdf.bare_font("CKYMBU+ArialNarrow", None);
+        let cut = pdf.bare_font("GLBKKM+Arial", Some(&subset));
+        let arial_page = pdf.page(drawn, one(&arial));
+        let other_page = pdf.page(drawn, one(&other));
+        let unembedded_page = pdf.page(drawn, one(&unembedded));
+        let cut_page = pdf.page(drawn, one(&cut));
+        // Only Arial, embedded whole, is read: a subset's numbers are its own.
+        assert_eq!(
+            read(&pdf.finish(&[arial_page, other_page, unembedded_page, cut_page])),
+            ["B6.Ar.B", "", "", ""]
+        );
+    }
+
+    #[test]
+    fn a_subset_s_numbered_glyphs_say_nothing() {
+        let mut pdf = Pdf::new();
+        let numbered = pdf.0.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "QFLMBO+Tahoma,Bold",
+            "FirstChar" => 1, "LastChar" => 60,
+        });
+        let coded = pdf.0.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "QFLMBO+Tahoma",
+            "FirstChar" => 32, "LastChar" => 126,
+        });
+        let content = "BT /F1 10 Tf 72 700 Td (Parts) Tj ET";
+        let numbered_page = pdf.page(content, &[Face(b"F1".to_vec(), numbered)]);
+        let coded_page = pdf.page(content, &[Face(b"F1".to_vec(), coded)]);
+        // Codes from 1 up are the glyphs' numbers, and say nothing; from the space on, they
+        // are characters', and read.
+        assert_eq!(
+            read(&pdf.finish(&[numbered_page, coded_page])),
+            ["", "Parts"]
+        );
     }
 
     #[test]
