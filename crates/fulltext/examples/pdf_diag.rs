@@ -10,6 +10,7 @@
 //! cargo run -p arke-fulltext --example pdf_diag -- <file.pdf> [page, from 1] [operators, 80]
 //! ```
 
+use std::collections::HashMap;
 use std::error::Error;
 
 use lopdf::content::Content;
@@ -144,8 +145,31 @@ fn main() -> Result<(), Box<dyn Error>> {
         "operators of page {page}: {} in all; the first {limit} that place or show text:",
         operations.len()
     );
+    let page_fonts = doc.get_page_fonts(id).unwrap_or_default();
+    let mut encodings: HashMap<Vec<u8>, Result<lopdf::Encoding<'_>, lopdf::Error>> = HashMap::new();
+    let mut current: Option<Vec<u8>> = None;
     let mut shown = 0;
     for op in &operations {
+        if op.operator == "Tf"
+            && let Some(name) = op
+                .operands
+                .first()
+                .and_then(|operand| operand.as_name().ok())
+        {
+            let name = name.to_vec();
+            if !encodings.contains_key(&name) {
+                let read = page_fonts.get(&name).map_or_else(
+                    || {
+                        Err(lopdf::Error::DictKey(
+                            String::from_utf8_lossy(&name).into_owned(),
+                        ))
+                    },
+                    |font| font.get_font_encoding(&doc),
+                );
+                encodings.insert(name.clone(), read);
+            }
+            current = Some(name);
+        }
         let places = matches!(
             op.operator.as_str(),
             "BT" | "ET"
@@ -168,8 +192,40 @@ fn main() -> Result<(), Box<dyn Error>> {
         if !places {
             continue;
         }
+        // What the strings of a showing operator say, through the map of the font in use.
+        let says = op
+            .operands
+            .iter()
+            .filter_map(|operand| match operand {
+                lopdf::Object::String(bytes, _) => Some(bytes),
+                lopdf::Object::Array(items) => items.iter().find_map(|item| match item {
+                    lopdf::Object::String(bytes, _) => Some(bytes),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .map(|bytes| {
+                let units = bytes.len();
+                current
+                    .as_ref()
+                    .and_then(|name| encodings.get(name))
+                    .and_then(|read| {
+                        read.as_ref().ok().and_then(|encoding| {
+                            let mut text = String::new();
+                            encoding.write_to_string(bytes, &mut text).ok()?;
+                            (!text.is_empty()).then(|| format!("  = {text:?} ({units} bytes)"))
+                        })
+                    })
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
         let operands: Vec<String> = op.operands.iter().map(operand).collect();
-        println!("  {:<4} {}", op.operator, operands.join(" "));
+        println!(
+            "  {:<4} {}{}",
+            op.operator,
+            operands.join(" "),
+            says.join("")
+        );
         shown += 1;
         if shown >= limit {
             break;

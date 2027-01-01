@@ -13,6 +13,8 @@
 //!   whole, everything in one composed, folded form on both sides.
 //! - [`query`] reads what was typed into the phrases to find.
 //! - [`reader`] reads the text of a document: PDF, Office Open XML, or a file of text.
+//! - [`pdf`] is how a PDF is read: with every glyph placed, so that words set apart come out
+//!   apart, each code through its font's `/ToUnicode` map.
 //! - [`build`] reads a folder into documents, and again when its files change.
 //! - [`document`] is what is kept of a document: its text, page by page.
 //! - [`search`] finds the phrases in the documents, the most hits first.
@@ -23,7 +25,12 @@
 //! It should be driven from a background thread, as Arke's other file work is.
 
 pub mod build;
+// A font's `/ToUnicode` map, which `pdf` reads codes through.
+mod cmap;
+// The operators of a content stream, which `pdf` follows.
+mod content;
 pub mod document;
+pub mod pdf;
 pub mod query;
 pub mod reader;
 pub mod search;
