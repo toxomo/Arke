@@ -60,11 +60,16 @@ fn searching(
     }
 }
 
-/// Runs it; what it sent, if anything.
-fn run(searching: Searching) -> Option<SearchResults> {
+/// Runs it; what it sent, if anything: the results, and the page of each file's hit.
+fn run(searching: Searching) -> Option<(SearchResults, Pages)> {
     let (tx, rx) = flume::unbounded();
     searching.run(&tx);
     rx.try_recv().ok()
+}
+
+/// Runs it; the results it sent.
+fn results(searching: Searching) -> SearchResults {
+    run(searching).unwrap().0
 }
 
 fn names(results: &SearchResults) -> Vec<&str> {
@@ -76,7 +81,37 @@ fn names(results: &SearchResults) -> Vec<&str> {
 #[test]
 fn a_hit_is_listed_with_its_page_and_text_as_the_index_ranks_it() {
     let folder = folder_with(&["one.txt", "sub/two.txt"]);
-    let results = run(searching(
+    let results = results(searching(
+        folder.path(),
+        vec![
+            document(
+                "one.txt",
+                &format!("first page{PAGE_BREAK}the needle is here"),
+            ),
+            document("sub/two.txt", "the needle, and the needle again"),
+            document("gone.txt", "the needle too"),
+        ],
+        folder.path(),
+        "needle",
+        false,
+    ));
+    assert_eq!(results.generation, 7);
+    assert!(results.contents);
+    assert!(!results.searching);
+    // Most hits first; a hit's path is below the folder searched.
+    let below = format!("sub{}two.txt", std::path::MAIN_SEPARATOR);
+    assert_eq!(names(&results), [below.as_str(), "one.txt"]);
+    let snippet = results.hits[1].snippet.as_deref().unwrap();
+    assert!(snippet.ends_with("the needle is here"), "{snippet}");
+    assert!(snippet.contains('2'), "the page it is on: {snippet}");
+}
+
+/// The page each listed file's first hit is on goes with the results, by the file's path: for
+/// the preview to open it there.
+#[test]
+fn the_page_of_each_hit_goes_with_the_results() {
+    let folder = folder_with(&["one.txt", "sub/two.txt"]);
+    let (listed, pages) = run(searching(
         folder.path(),
         vec![
             document(
@@ -91,15 +126,15 @@ fn a_hit_is_listed_with_its_page_and_text_as_the_index_ranks_it() {
         false,
     ))
     .unwrap();
-    assert_eq!(results.generation, 7);
-    assert!(results.contents);
-    assert!(!results.searching);
-    // Most hits first; a hit's path is below the folder searched.
-    let below = format!("sub{}two.txt", std::path::MAIN_SEPARATOR);
-    assert_eq!(names(&results), [below.as_str(), "one.txt"]);
-    let snippet = results.hits[1].snippet.as_deref().unwrap();
-    assert!(snippet.ends_with("the needle is here"), "{snippet}");
-    assert!(snippet.contains('2'), "the page it is on: {snippet}");
+    assert_eq!(listed.hits.len(), 2);
+    assert_eq!(pages.len(), 2, "only of what is listed");
+    let page = |name: &str| pages.get(&folder.path().join(name)).copied();
+    assert_eq!(page("one.txt"), Some(2), "the page its hit is on");
+    assert_eq!(
+        page(&format!("sub{}two.txt", std::path::MAIN_SEPARATOR)),
+        Some(1)
+    );
+    assert_eq!(page("gone.txt"), None);
 }
 
 /// A search in a folder below the indexed one lists only what is in it.
@@ -107,7 +142,7 @@ fn a_hit_is_listed_with_its_page_and_text_as_the_index_ranks_it() {
 fn a_search_below_the_indexed_folder_lists_only_what_is_in_it() {
     let folder = folder_with(&["one.txt", "sub/two.txt"]);
     let within = folder.path().join("sub");
-    let results = run(searching(
+    let results = results(searching(
         folder.path(),
         vec![
             document("one.txt", "the needle"),
@@ -116,8 +151,7 @@ fn a_search_below_the_indexed_folder_lists_only_what_is_in_it() {
         &within,
         "needle",
         false,
-    ))
-    .unwrap();
+    ));
     assert_eq!(names(&results), ["two.txt"]);
     assert_eq!(results.root, within);
 }

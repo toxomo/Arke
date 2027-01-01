@@ -580,7 +580,10 @@ impl Explorer {
             self.preview.update(cx, PreviewPane::clear);
             return;
         };
-        self.preview.update(cx, |p, cx| p.show(path, entry, cx));
+        // Added in the toxomo/Arke fork: the page a full-text hit is on.
+        let page = self.fulltext_page(&path);
+        self.preview
+            .update(cx, |p, cx| p.show(path, entry, page, cx));
     }
 
     /// Does what the preview asked.

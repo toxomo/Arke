@@ -167,6 +167,11 @@ pub(crate) struct PreviewPane {
     /// Redraws when the display preferences it draws from change: the boundary's place, dates
     /// and size units.
     _redraw: Vec<gpui::Subscription>,
+    // Added in the toxomo/Arke fork: the page a full-text hit is on (`pdf_pane.rs`).
+    /// The page last asked for an item, with its path: the same ask again is nothing new.
+    pub(super) page_asked: Option<(PathBuf, u32)>,
+    /// The page to go to when its PDF is on screen.
+    pub(super) page_wanted: Option<(PathBuf, u32)>,
 }
 
 impl gpui::EventEmitter<PreviewEvent> for PreviewPane {}
@@ -190,6 +195,8 @@ impl PreviewPane {
                 crate::redraw::Stores::PREFS | crate::redraw::Stores::TAGS,
                 cx,
             ),
+            page_asked: None,
+            page_wanted: None,
         }
     }
 

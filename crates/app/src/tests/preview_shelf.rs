@@ -1147,6 +1147,92 @@ fn the_pane_scrolls_through_every_pdf_page(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("pane-pdf-page-1").is_some());
 }
 
+/// Asks a page for the item under the cursor, as the pane does on every frame the cursor is on
+/// a full-text hit (`Explorer::fulltext_page`).
+fn ask_page(cx: &mut TestAppContext, view: &Entity<Explorer>, path: &str, page: u32) {
+    view.update(cx, |v, cx| {
+        v.preview
+            .update(cx, |p, cx| p.ask_page(Path::new(path), Some(page), cx));
+    });
+}
+
+/// A page asked for the item under the cursor is the one Quick Look shows: once per ask, so the
+/// pages turn freely after; the same ask again is nothing new, and another page is gone to.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn quick_look_shows_the_page_asked_for_the_item(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    cx.simulate_keystrokes("down space");
+    assert!(view.update(cx, |v, _| v.quick_look.open));
+    wait_page(cx, &view, 0);
+    // Asked for page 3 (from 1).
+    ask_page(cx, &view, r"C:\p\a.pdf", 3);
+    wait_page(cx, &view, 2);
+    // Turned by hand, then asked the same again: it stays where the hand left it.
+    cx.simulate_keystrokes("right");
+    wait_page(cx, &view, 3);
+    ask_page(cx, &view, r"C:\p\a.pdf", 3);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, cx| pdf_page(v, cx)), Some((3, 5)));
+    // Another page: gone to.
+    ask_page(cx, &view, r"C:\p\a.pdf", 1);
+    wait_page(cx, &view, 0);
+}
+
+/// The preview pane opens a PDF at the page asked for the item: the list is scrolled there and
+/// its pages render, not the first ones; asked the same again after a scroll, it stays.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn the_pane_opens_a_pdf_at_the_page_asked_for(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    show_preview_pane(cx);
+    cx.simulate_keystrokes("down");
+    wait_page(cx, &view, 0);
+    // Asked for the last page (from 1): it is in view, and the first isn't.
+    ask_page(cx, &view, r"C:\p\a.pdf", 5);
+    wait_until_app(cx, &view, "last page", |v, cx| {
+        v.preview
+            .read(cx)
+            .pane_pdf_pages_for_test()
+            .is_some_and(|p| p.contains(&4))
+    });
+    assert!(cx.debug_bounds("pane-pdf-page-5").is_some());
+    assert!(cx.debug_bounds("pane-pdf-page-1").is_none());
+    // Quick Look's page stays where it was.
+    assert_eq!(view.update(cx, |v, cx| pdf_page(v, cx)), Some((0, 5)));
+    // Scrolled back up by hand, then asked the same again: it stays at the top.
+    let list = cx
+        .debug_bounds("pane-pdf-pages")
+        .expect("the page list is drawn");
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(5000.))),
+        ..ScrollEvent::default()
+    });
+    cx.run_until_parked();
+    wait_until_app(cx, &view, "first page again", |v, cx| {
+        v.preview
+            .read(cx)
+            .pane_pdf_pages_for_test()
+            .is_some_and(|p| p.contains(&0))
+    });
+    ask_page(cx, &view, r"C:\p\a.pdf", 5);
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("pane-pdf-page-1").is_some(),
+        "the same ask again doesn't move the list"
+    );
+}
+
 /// A presentation in the preview pane lists every slide: the embedded thumbnail as the first, the
 /// others as their text.
 #[gpui::test]

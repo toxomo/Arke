@@ -30,9 +30,14 @@ use super::spawn_thread;
 use super::tagging::{Listed, results_of};
 use crate::fulltext::{Cover, FulltextStore};
 
+/// The page (from 1) a file's first hit is on, by the file's path.
+type Pages = HashMap<PathBuf, u32>;
+
 /// The results on screen come from the index. Dropping it stops its thread.
 pub(in crate::explorer) struct FulltextSearch {
     cancel: Arc<AtomicBool>,
+    /// Of each file listed, the page its hit is on: the preview opens the file there.
+    pages: Pages,
     _task: Task<()>,
 }
 
@@ -56,7 +61,8 @@ struct Searching {
 }
 
 impl Searching {
-    fn run(self, tx: &flume::Sender<SearchResults>) {
+    /// Searches, and sends the results with the page of each file's hit.
+    fn run(self, tx: &flume::Sender<(SearchResults, Pages)>) {
         // What `content:` asks for is one phrase, wherever in the document.
         let options = Options {
             mode: Mode::Phrase,
@@ -69,6 +75,7 @@ impl Searching {
             return;
         }
         let mut found_items: Vec<(PathBuf, Entry, Option<Arc<str>>)> = Vec::new();
+        let mut pages = Pages::new();
         for hit in &found {
             if self.cancel.load(Ordering::Relaxed) {
                 return;
@@ -82,7 +89,11 @@ impl Searching {
             let Ok(entry) = self.fs.stat(&path) else {
                 continue;
             };
-            let line = hit.hits.first().map(|hit| {
+            let first = hit.hits.first();
+            if let Some(first) = first {
+                pages.insert(path.clone(), u32::try_from(first.page).unwrap_or(u32::MAX));
+            }
+            let line = first.map(|hit| {
                 Arc::<str>::from(
                     t!(
                         "search.page_hit",
@@ -116,7 +127,7 @@ impl Searching {
             &looked,
             false,
         );
-        let _ = tx.send(results);
+        let _ = tx.send((results, pages));
     }
 }
 
@@ -258,11 +269,16 @@ impl Explorer {
             generation: self.search.service.current_gen(),
             cancel: Arc::clone(&cancel),
         };
-        let (tx, rx) = flume::unbounded::<SearchResults>();
+        let (tx, rx) = flume::unbounded::<(SearchResults, Pages)>();
         spawn_thread("fulltext-search", move || searching.run(&tx));
         let task = cx.spawn(async move |this, cx| {
-            while let Ok(results) = rx.recv_async().await {
+            while let Ok((results, pages)) = rx.recv_async().await {
                 let told = this.update(cx, |this, cx| {
+                    // The pages go with their results; the task is this search's own, which is
+                    // dropped, and with it the task, when another search takes over.
+                    if let Some(search) = this.search.fulltext.as_mut() {
+                        search.pages.clone_from(&pages);
+                    }
                     if this.show_search_results(results, why) {
                         cx.notify();
                     }
@@ -274,6 +290,7 @@ impl Explorer {
         });
         self.search.fulltext = Some(FulltextSearch {
             cancel,
+            pages: Pages::new(),
             _task: task,
         });
         if why == Fresh::Query {
@@ -282,6 +299,12 @@ impl Explorer {
             self.similar.unfocus();
         }
         true
+    }
+
+    /// The page (from 1) the full-text search found its hit on in the file at `path`, for the
+    /// preview to open it there; `None` when the results aren't the index's or it has no page.
+    pub(in crate::explorer) fn fulltext_page(&self, path: &Path) -> Option<u32> {
+        self.search.fulltext.as_ref()?.pages.get(path).copied()
     }
 }
 

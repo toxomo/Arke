@@ -617,6 +617,11 @@ impl Explorer {
             return;
         };
         let path = root.join(&*hit.rel);
+        // Added in the toxomo/Arke fork: a full-text hit's page goes with it to its file.
+        if let Some(page) = self.fulltext_page(&path) {
+            self.preview
+                .update(cx, |p, cx| p.ask_page_at(path.clone(), page, cx));
+        }
         if let Some(parent) = path.parent() {
             self.navigate_selecting(
                 parent.to_path_buf(),

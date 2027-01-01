@@ -13,11 +13,12 @@
 //! is instead of being rendered again.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, Pixels, UniformListScrollHandle, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, Pixels, ScrollStrategy, UniformListScrollHandle, div, prelude::*, px,
+    uniform_list,
 };
 use rust_i18n::t;
 
@@ -186,10 +187,7 @@ impl PreviewPane {
         let slot = slot_h(frame.width, frame.height, aspect);
         let pages = view.render.pages;
         let base = view.pane.scroll.0.borrow().base_handle.clone();
-        // From the scroll offset, not the range the list asks to build: it also builds the first
-        // row on every frame to measure it, which would keep the first pages wanted.
         let top = -base.offset().y;
-        let visible = in_view(top, frame.height, slot + gap(), pages);
         // The page in the middle; at the end the last one, which may never get there.
         let at_end = top > px(0.) && top + frame.height + px(1.) >= (slot + gap()) * pages as f32;
         let middle = if at_end {
@@ -198,11 +196,24 @@ impl PreviewPane {
             in_view(top + frame.height / 2., px(0.), slot + gap(), pages).start
         };
         let width = frame.width;
+        let frame_h = frame.height;
+        // Added in the toxomo/Arke fork: a page gone to since the last frame is scrolled to while
+        // the list paints, after the page in the middle was named: one frame more, to name it.
+        let jumping = view
+            .pane
+            .scroll
+            .0
+            .borrow()
+            .deferred_scroll_to_item
+            .is_some();
         let list = uniform_list(
             "pane-pdf-pages",
             pages as usize,
-            cx.processor(move |this, range: Range<usize>, _window, cx| {
-                this.pane_pdf_rows(range, visible.clone(), width, slot, cx)
+            cx.processor(move |this, range: Range<usize>, window, cx| {
+                if jumping {
+                    window.request_animation_frame();
+                }
+                this.pane_pdf_rows(range, frame_h, width, slot, cx)
             }),
         )
         .track_scroll(&view.pane.scroll)
@@ -248,12 +259,11 @@ impl PreviewPane {
             .into_any_element()
     }
 
-    /// The slots the list builds (`range`), asking for the pages in view (`visible`) and their
-    /// neighbors.
+    /// The slots the list builds (`range`), asking for the pages in view and their neighbors.
     fn pane_pdf_rows(
         &mut self,
         range: Range<usize>,
-        visible: Range<u32>,
+        frame_h: Pixels,
         width: Pixels,
         slot: Pixels,
         cx: &mut Context<Self>,
@@ -278,6 +288,13 @@ impl PreviewPane {
         let list = &mut view.pane;
         list.aspect.get_or_insert_with(|| aspect_of(&first));
         list.target = target;
+        // From the scroll offset, not the range the list asks to build: it also builds the first
+        // row on every frame to measure it, which would keep the first pages wanted.
+        // Added in the toxomo/Arke fork: read as the rows are built, as a page gone to since the
+        // last frame is scrolled to while the list paints, after its caller read the offset; from
+        // that reading, the pages gone to wouldn't be rendered until something else redrew.
+        let top = -list.scroll.0.borrow().base_handle.offset().y;
+        let visible = in_view(top, frame_h, slot + gap(), pages);
         let (start, end) = (visible.start, visible.end);
         list.visible = visible;
         let keep = list.keep(pages);
@@ -411,6 +428,66 @@ impl PreviewPane {
         }
         for page in gone {
             crate::media::drop_image_later(page.image, cx);
+        }
+    }
+
+    // Added in the toxomo/Arke fork: the page a full-text hit is on (`explorer/fulltext.rs`).
+
+    /// Notes the page (from 1) to show the PDF at `path` at. Asked on every frame the pane's
+    /// cursor is on the item, so only another page, or the same for another path, is a new ask:
+    /// the preview goes there once, and is scrolled freely after.
+    pub(crate) fn ask_page(&mut self, path: &Path, page: Option<u32>, cx: &mut Context<Self>) {
+        if let Some(page) = page {
+            let asked = (path.to_path_buf(), page);
+            if self.page_asked != Some(asked.clone()) {
+                self.page_asked = Some(asked.clone());
+                self.page_wanted = Some(asked);
+                self.go_to_wanted_page(cx);
+            }
+        }
+        // Another item than the one a page was asked for: nothing is waited for any more.
+        if self.page_wanted.as_ref().is_some_and(|(at, _)| at != path) {
+            self.page_wanted = None;
+        }
+    }
+
+    /// The page to show `path` at when it is shown next: for a file the cursor goes to in its
+    /// folder, from a search hit.
+    pub(crate) fn ask_page_at(&mut self, path: PathBuf, page: u32, cx: &mut Context<Self>) {
+        self.page_asked = Some((path.clone(), page));
+        self.page_wanted = Some((path, page));
+        self.go_to_wanted_page(cx);
+    }
+
+    /// Goes to the page asked for the PDF on screen, if it is on screen: the pane's list scrolls
+    /// to it, and Quick Look shows it. Asked once for a page: nothing keeps the preview there.
+    pub(super) fn go_to_wanted_page(&mut self, cx: &mut Context<Self>) {
+        let Some((at, page)) = self.page_wanted.clone() else {
+            return;
+        };
+        let Some(preview) = self.preview.as_ref().filter(|p| p.path == at) else {
+            return;
+        };
+        let PreviewBody::Pdf(view) = &preview.body else {
+            return;
+        };
+        self.page_wanted = None;
+        // Pages are counted from 1; one the PDF doesn't have isn't gone to.
+        if page == 0 || page > view.render.pages {
+            return;
+        }
+        let ix = page - 1;
+        if view.render.pages > 1 {
+            // Applied when the list is next drawn, with its slots' heights known.
+            view.pane
+                .scroll
+                .scroll_to_item(ix as usize, ScrollStrategy::Top);
+        }
+        let shown = view.pending.map_or(view.page, |(page, _)| page);
+        if self.props.look_open && shown != ix {
+            self.request_pdf_page(ix, cx);
+        } else {
+            cx.notify();
         }
     }
 
