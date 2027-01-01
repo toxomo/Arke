@@ -1395,6 +1395,79 @@ menu.search_in_folder:
   uk: Шукати в цій папці
   sk: Hľadať v tomto priečinku
   cs: Hledat v této složce
+# Added in the toxomo/Arke fork: the full-text index.
+menu.fulltext_index:
+  en: "Index this folder's contents"
+  zh-TW: "為此資料夾的內容建立索引"
+  zh-CN: "索引此文件夹的内容"
+  de: "Inhalt dieses Ordners indizieren"
+  es: "Indizar el contenido de esta carpeta"
+  pt-BR: "Indexar o conteúdo desta pasta"
+  ja: "このフォルダーの内容を索引化"
+  ru: "Проиндексировать содержимое этой папки"
+  fr: "Indexer le contenu de ce dossier"
+  ko: "이 폴더의 내용 색인"
+  th: "สร้างดัชนีเนื้อหาในโฟลเดอร์นี้"
+  vi: "Đánh chỉ mục nội dung thư mục này"
+  it: "Indicizza il contenuto di questa cartella"
+  pl: "Indeksuj zawartość tego folderu"
+  uk: "Проіндексувати вміст цієї папки"
+  sk: "Indexovať obsah tohto priečinka"
+  cs: "Indexovat obsah této složky"
+menu.fulltext_update:
+  en: "Update the full-text index"
+  zh-TW: "更新全文索引"
+  zh-CN: "更新全文索引"
+  de: "Volltextindex aktualisieren"
+  es: "Actualizar el índice de texto completo"
+  pt-BR: "Atualizar o índice de texto completo"
+  ja: "全文索引を更新"
+  ru: "Обновить полнотекстовый индекс"
+  fr: "Mettre à jour l’index du texte intégral"
+  ko: "전체 텍스트 색인 업데이트"
+  th: "อัปเดตดัชนีข้อความทั้งหมด"
+  vi: "Cập nhật chỉ mục toàn văn"
+  it: "Aggiorna l’indice del testo completo"
+  pl: "Zaktualizuj indeks pełnotekstowy"
+  uk: "Оновити повнотекстовий індекс"
+  sk: "Aktualizovať fulltextový index"
+  cs: "Aktualizovat fulltextový index"
+menu.fulltext_stop:
+  en: "Stop indexing (%{done}/%{total})"
+  zh-TW: "停止建立索引（%{done}/%{total}）"
+  zh-CN: "停止索引（%{done}/%{total}）"
+  de: "Indizieren stoppen (%{done}/%{total})"
+  es: "Detener la indización (%{done}/%{total})"
+  pt-BR: "Parar a indexação (%{done}/%{total})"
+  ja: "索引化を停止（%{done}/%{total}）"
+  ru: "Остановить индексацию (%{done}/%{total})"
+  fr: "Arrêter l’indexation (%{done}/%{total})"
+  ko: "색인 중지 (%{done}/%{total})"
+  th: "หยุดสร้างดัชนี (%{done}/%{total})"
+  vi: "Dừng đánh chỉ mục (%{done}/%{total})"
+  it: "Interrompi l’indicizzazione (%{done}/%{total})"
+  pl: "Zatrzymaj indeksowanie (%{done}/%{total})"
+  uk: "Зупинити індексацію (%{done}/%{total})"
+  sk: "Zastaviť indexovanie (%{done}/%{total})"
+  cs: "Zastavit indexování (%{done}/%{total})"
+menu.fulltext_remove:
+  en: "Remove from the full-text index"
+  zh-TW: "從全文索引中移除"
+  zh-CN: "从全文索引中移除"
+  de: "Aus dem Volltextindex entfernen"
+  es: "Quitar del índice de texto completo"
+  pt-BR: "Remover do índice de texto completo"
+  ja: "全文索引から削除"
+  ru: "Убрать из полнотекстового индекса"
+  fr: "Retirer de l’index du texte intégral"
+  ko: "전체 텍스트 색인에서 제거"
+  th: "นำออกจากดัชนีข้อความทั้งหมด"
+  vi: "Xóa khỏi chỉ mục toàn văn"
+  it: "Rimuovi dall’indice del testo completo"
+  pl: "Usuń z indeksu pełnotekstowego"
+  uk: "Вилучити з повнотекстового індексу"
+  sk: "Odstrániť z fulltextového indexu"
+  cs: "Odebrat z fulltextového indexu"
 menu.copy_relative_path:
   en: "Copy relative path"
   zh-TW: "複製相對路徑"
@@ -3531,6 +3604,78 @@ access.search_folder:
   uk: Ц
   sk: H
   cs: H
+access.fulltext_index:
+  en: I
+  zh-TW: I
+  zh-CN: I
+  de: I
+  es: I
+  pt-BR: I
+  ja: I
+  ru: П
+  fr: I
+  ko: I
+  th: I
+  vi: D
+  it: I
+  pl: I
+  uk: П
+  sk: I
+  cs: I
+access.fulltext_update:
+  en: U
+  zh-TW: U
+  zh-CN: U
+  de: A
+  es: A
+  pt-BR: A
+  ja: U
+  ru: Б
+  fr: J
+  ko: U
+  th: U
+  vi: N
+  it: A
+  pl: Z
+  uk: Н
+  sk: K
+  cs: K
+access.fulltext_stop:
+  en: G
+  zh-TW: G
+  zh-CN: G
+  de: Z
+  es: D
+  pt-BR: R
+  ja: G
+  ru: С
+  fr: T
+  ko: G
+  th: G
+  vi: M
+  it: R
+  pl: Z
+  uk: З
+  sk: Z
+  cs: Z
+access.fulltext_remove:
+  en: M
+  zh-TW: M
+  zh-CN: M
+  de: N
+  es: Q
+  pt-BR: M
+  ja: M
+  ru: У
+  fr: R
+  ko: M
+  th: M
+  vi: X
+  it: R
+  pl: S
+  uk: Л
+  sk: D
+  cs: B
 access.fav_add:
   en: "Q"
   zh-TW: "Q"

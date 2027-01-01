@@ -63,6 +63,8 @@ mod fold;
 mod folder_view;
 mod frame;
 mod fresh;
+// Added in the toxomo/Arke fork: the full-text index.
+mod fulltext;
 mod get_access;
 pub(crate) mod groups;
 mod held_up;

@@ -739,6 +739,17 @@ fn folder() -> Vec<MenuEntry> {
             None,
             C::SearchInFolder,
         ),
+        // Added in the toxomo/Arke fork: the folder's full-text index.
+        item(
+            lab("fulltext_index", t!("menu.fulltext_index")),
+            None,
+            C::FulltextIndex,
+        ),
+        item(
+            lab("fulltext_remove", t!("menu.fulltext_remove")),
+            None,
+            C::FulltextRemove,
+        ),
         MenuEntry::Separator,
         item(pin_label(false), None, C::TogglePin),
         item(t!("sidebar.search_network"), None, C::ToggleSearchNetwork),

@@ -6092,6 +6092,25 @@ search.service_busy:
   uk: Очікування підтвердження адміністратора…
   sk: Čaká sa na schválenie správcom…
   cs: Čekání na schválení správcem…
+# Added in the toxomo/Arke fork: the full-text index. A hit's page and text, in a row of the results.
+search.page_hit:
+  en: "p. %{page} · %{text}"
+  zh-TW: "第 %{page} 頁 · %{text}"
+  zh-CN: "第 %{page} 页 · %{text}"
+  de: "S. %{page} · %{text}"
+  es: "pág. %{page} · %{text}"
+  pt-BR: "p. %{page} · %{text}"
+  ja: "%{page} ページ · %{text}"
+  ru: "стр. %{page} · %{text}"
+  fr: "p. %{page} · %{text}"
+  ko: "%{page}쪽 · %{text}"
+  th: "หน้า %{page} · %{text}"
+  vi: "tr. %{page} · %{text}"
+  it: "p. %{page} · %{text}"
+  pl: "str. %{page} · %{text}"
+  uk: "стор. %{page} · %{text}"
+  sk: "str. %{page} · %{text}"
+  cs: "str. %{page} · %{text}"
 info.cached_refreshing:
   en: Showing last contents, refreshing…
   zh-TW: 先顯示上次的內容，更新中…

@@ -184,6 +184,12 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         &["menu.view", "settings.sort_by", "menu.refresh"],
     ),
     entry("search_folder", Icon::Search, &["menu.search_in_folder"]),
+    // Added in the toxomo/Arke fork: the folder's full-text index rows.
+    entry(
+        "fulltext",
+        Icon::Search,
+        &["menu.fulltext_index", "menu.fulltext_remove"],
+    ),
     entry(
         "pin",
         Icon::Pin,

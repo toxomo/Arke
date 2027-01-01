@@ -55,6 +55,8 @@ mod archive;
 mod build;
 mod commands;
 mod drop_parts;
+// Added in the toxomo/Arke fork: the full-text index.
+mod fulltext;
 mod keys;
 mod lazy;
 mod new_types;
@@ -215,6 +217,13 @@ pub(crate) enum MenuCommand {
     NewFileIn,
     /// Folder item: a subfolder search rooted at it, like VS Code's "Find in Folder".
     SearchInFolder,
+    /// Added in the toxomo/Arke fork: a folder's full-text index (`fulltext.rs`). Its documents
+    /// are read for it, or read again.
+    FulltextIndex,
+    /// The build of its index going on is ended.
+    FulltextStop,
+    /// The folder leaves the list, and its index the cache.
+    FulltextRemove,
     /// Undo the last file operation (Ctrl+Z).
     Undo,
     /// Redo the last undone file operation (Ctrl+Y).

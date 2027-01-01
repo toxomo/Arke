@@ -1941,6 +1941,10 @@ const NOT_DRAWN: &[(&str, &str)] = &[
         "the jump list's thread and what it was last given; never drawn",
     ),
     (
+        "fulltext.rs GlobalFulltext",
+        "holds the FulltextStore entity, which views follow",
+    ),
+    (
         "saved_workspaces.rs GlobalWorkspaces",
         "holds the WorkspaceStore entity, which views follow",
     ),

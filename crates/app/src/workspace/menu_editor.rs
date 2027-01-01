@@ -3028,7 +3028,7 @@ mod tests {
         &[
             (
                 K::Folder,
-                "open new_tab - new_folder new search_folder - archive move_new_folder - panes \
+                "open new_tab - new_folder new search_folder fulltext - archive move_new_folder - panes \
                  - new_window open_split paste_into target pin search_network terminal tags shelf cloud \
                  copy_path relative_path reveal properties - more_options",
             ),
@@ -3097,7 +3097,7 @@ mod tests {
             ),
             (
                 K::Folder,
-                "open new_tab - new_folder new search_folder - archive move_new_folder - panes \
+                "open new_tab - new_folder new search_folder fulltext - archive move_new_folder - panes \
                  - new_window open_split paste_into target tags shelf cloud copy_path \
                  relative_path reveal terminal - pin search_network properties - more_options",
             ),
@@ -3145,7 +3145,7 @@ mod tests {
             ),
             (
                 K::Folder,
-                "open new_tab new_window open_split - new_folder new search_folder - archive \
+                "open new_tab new_window open_split - new_folder new search_folder fulltext - archive \
                  move_new_folder - panes - pin - search_network - terminal reveal paste_into \
                  target tags shelf cloud copy_path relative_path properties more_options",
             ),

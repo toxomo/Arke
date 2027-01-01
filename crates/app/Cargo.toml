@@ -20,6 +20,8 @@ path = "src/main.rs"
 
 [dependencies]
 arke-core.workspace = true
+# The full-text index of the folders added to it (the toxomo fork)
+arke-fulltext.workspace = true
 arke-lang.workspace = true
 arke-notes.workspace = true
 arke-platform.workspace = true

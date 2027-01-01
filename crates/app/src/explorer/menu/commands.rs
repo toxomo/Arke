@@ -199,6 +199,12 @@ impl Explorer {
                     self.search_in_folder(path, window, cx);
                 }
             }
+            // Added in the toxomo/Arke fork: the folder's full-text index.
+            C::FulltextIndex | C::FulltextStop | C::FulltextRemove => {
+                if let Some((path, true)) = targets.first().cloned() {
+                    Self::fulltext_command(command, path, cx);
+                }
+            }
             C::Undo => self.undo_file_op(&crate::explorer::UndoFileOp, window, cx),
             C::Redo => self.redo_file_op(&crate::explorer::RedoFileOp, window, cx),
             C::Refresh => self.refresh(&Refresh, window, cx),

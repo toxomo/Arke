@@ -341,6 +341,7 @@ dependencies = [
  "accesskit",
  "arke-channel",
  "arke-core",
+ "arke-fulltext",
  "arke-indexd",
  "arke-lang",
  "arke-notes",

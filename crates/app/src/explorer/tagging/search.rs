@@ -182,69 +182,89 @@ impl Looking {
         found: &[(&Path, Entry, Option<Arc<str>>)],
         searching: bool,
     ) -> SearchResults {
-        let entries: Vec<Entry> = found.iter().map(|(_, entry, _)| entry.clone()).collect();
-        // Items in different folders have the same name; the text a name is kept in is its own.
-        let place = |entry: &Entry| Arc::as_ptr(&entry.name).addr();
-        let of: HashMap<usize, usize> = entries
-            .iter()
-            .enumerate()
-            .map(|(ix, entry)| (place(entry), ix))
-            .collect();
-        let mut names = find(&entries, &self.query, None, self.similar);
-        let exact = names.entries.len() - names.similar;
-        let (as_typed, others) = names.entries.split_at_mut(exact);
-        let listed = self.listed.paths.iter().enumerate();
-        let order: HashMap<&Path, usize> = if self.listed.in_order {
-            listed.map(|(ix, path)| (path.as_path(), ix)).collect()
-        } else {
-            HashMap::new()
-        };
-        let listed_at = |entry: &Entry| {
-            let (path, ..) = found.get(*of.get(&place(entry))?)?;
-            order.get(path).copied()
-        };
-        for part in [as_typed, others] {
-            if self.listed.in_order {
-                part.sort_by_key(listed_at);
-            } else {
-                part.sort_by_key(|entry| std::cmp::Reverse(entry.modified));
-            }
-        }
-        let depth = self.listed.root.components().count();
-        // The shelf's list is the place to look through many of its items.
-        let most = if self.listed.in_order {
-            usize::MAX
-        } else {
-            MAX_HITS
-        };
-        let hits: Vec<Arc<SearchHit>> = names
-            .entries
-            .iter()
-            .filter_map(|entry| found.get(*of.get(&place(entry))?))
-            .take(most)
-            .map(|(path, entry, line)| {
-                // The root may be written another way than where the item was tagged.
-                let rel: PathBuf = path.components().skip(depth).collect();
-                Arc::new(SearchHit {
-                    rel: Arc::from(rel.to_string_lossy()),
-                    entry: entry.clone(),
-                    snippet: line.clone(),
-                })
-            })
-            .collect();
-        SearchResults {
-            generation: self.generation,
-            root: self.listed.root.clone(),
-            matched: u32::try_from(names.entries.len()).unwrap_or(u32::MAX),
-            similar: names.similar.min(hits.len()),
-            hits: Arc::new(hits),
-            scanned: found.len() as u64,
-            errors: 0,
+        results_of(
+            &self.listed,
+            &self.query,
+            self.similar,
+            self.generation,
+            found,
             searching,
-            truncated: false,
-            contents: self.query.content_needle().is_some(),
-            read: found.len() as u64,
+        )
+    }
+}
+
+/// The items of `found` that the rest of `query` leaves, in the order [`Listed`] says: for the
+/// thread that looks at [`Listed`] items, and for a search of the full-text index (`fulltext.rs`).
+pub(in crate::explorer) fn results_of(
+    listed: &Listed,
+    query: &Query,
+    similar: bool,
+    generation: Gen,
+    found: &[(&Path, Entry, Option<Arc<str>>)],
+    searching: bool,
+) -> SearchResults {
+    let entries: Vec<Entry> = found.iter().map(|(_, entry, _)| entry.clone()).collect();
+    // Items in different folders have the same name; the text a name is kept in is its own.
+    let place = |entry: &Entry| Arc::as_ptr(&entry.name).addr();
+    let of: HashMap<usize, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(ix, entry)| (place(entry), ix))
+        .collect();
+    let mut names = find(&entries, query, None, similar);
+    let exact = names.entries.len() - names.similar;
+    let (as_typed, others) = names.entries.split_at_mut(exact);
+    let paths = listed.paths.iter().enumerate();
+    let order: HashMap<&Path, usize> = if listed.in_order {
+        paths.map(|(ix, path)| (path.as_path(), ix)).collect()
+    } else {
+        HashMap::new()
+    };
+    let listed_at = |entry: &Entry| {
+        let (path, ..) = found.get(*of.get(&place(entry))?)?;
+        order.get(path).copied()
+    };
+    for part in [as_typed, others] {
+        if listed.in_order {
+            part.sort_by_key(listed_at);
+        } else {
+            part.sort_by_key(|entry| std::cmp::Reverse(entry.modified));
         }
+    }
+    let depth = listed.root.components().count();
+    // The shelf's list is the place to look through many of its items.
+    let most = if listed.in_order {
+        usize::MAX
+    } else {
+        MAX_HITS
+    };
+    let hits: Vec<Arc<SearchHit>> = names
+        .entries
+        .iter()
+        .filter_map(|entry| found.get(*of.get(&place(entry))?))
+        .take(most)
+        .map(|(path, entry, line)| {
+            // The root may be written another way than where the item was found.
+            let rel: PathBuf = path.components().skip(depth).collect();
+            Arc::new(SearchHit {
+                rel: Arc::from(rel.to_string_lossy()),
+                entry: entry.clone(),
+                snippet: line.clone(),
+            })
+        })
+        .collect();
+    SearchResults {
+        generation,
+        root: listed.root.clone(),
+        matched: u32::try_from(names.entries.len()).unwrap_or(u32::MAX),
+        similar: names.similar.min(hits.len()),
+        hits: Arc::new(hits),
+        scanned: found.len() as u64,
+        errors: 0,
+        searching,
+        truncated: false,
+        contents: query.content_needle().is_some(),
+        read: found.len() as u64,
     }
 }
 

@@ -328,6 +328,8 @@ impl Explorer {
         if let Some(kept) = cloud {
             add_cloud_items(&mut entries, kept);
         }
+        // Added in the toxomo/Arke fork: the folder's full-text index rows.
+        super::fulltext::add_rows(&mut entries, &targets, cx);
         let tags = add_tags_row(&mut entries, &targets, cx);
         add_custom_rows(&mut entries, self.custom_rows(&targets, cx), KEYED);
         let entries = as_set(entries, extended, None, cx);
@@ -1367,6 +1369,8 @@ const fn command_pref(command: MenuCommand) -> Option<&'static str> {
         C::CopyPath => Some("copy_path"),
         C::CopyRelativePath => Some("relative_path"),
         C::SearchInFolder => Some("search_folder"),
+        // Added in the toxomo/Arke fork: the folder's full-text index rows.
+        C::FulltextIndex | C::FulltextStop | C::FulltextRemove => Some("fulltext"),
         C::RevealInExplorer => Some("reveal"),
         C::Properties => Some("properties"),
         C::SetBackground => Some("set_background"),

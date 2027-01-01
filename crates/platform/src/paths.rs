@@ -269,6 +269,12 @@ pub fn updates_dir() -> Option<PathBuf> {
     cache_file("updates")
 }
 
+/// `fulltext` in the cache folder: the full-text index of the folders added to it (the toxomo
+/// fork). Made again from the documents when it isn't there.
+pub fn fulltext_dir() -> Option<PathBuf> {
+    cache_file("fulltext")
+}
+
 /// `bin-usage` in the local folder: the recycle bin usage records.
 #[cfg_attr(
     all(not(windows), not(test)),
@@ -316,8 +322,10 @@ mod tests {
             assert_eq!(menu_warm_dir(), Some(dir.join("menu-warm")));
             assert_eq!(thumbs_dir(), Some(dir.join("thumbs")));
             assert_eq!(updates_dir(), Some(dir.join("updates")));
+            assert_eq!(fulltext_dir(), Some(dir.join("fulltext")));
         } else {
             assert_eq!(index_cache_file(), None);
+            assert_eq!(fulltext_dir(), None);
         }
         // Windows keeps the cache with the local files.
         if cfg!(windows) {

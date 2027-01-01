@@ -170,6 +170,8 @@ struct Reading {
     fs: Arc<dyn arke_core::Fs>,
     matcher: ContentMatcher,
     dir: PathBuf,
+    // Added in the toxomo/Arke fork: the folder's documents as the full-text index read them.
+    indexed: Option<super::fulltext::Indexed>,
     cancel: Arc<AtomicBool>,
     /// Files read so far.
     read: Arc<AtomicUsize>,
@@ -925,6 +927,14 @@ impl Explorer {
             cx.notify();
             return;
         }
+        // Added in the toxomo/Arke fork: the documents as the full-text index read them, where it
+        // covers the folder.
+        let indexed = crate::fulltext::FulltextStore::try_global(cx).and_then(|store| {
+            store
+                .update(cx, |store, cx| store.covering(&dir, cx))
+                .zip(query.content_needle())
+                .and_then(|(cover, needle)| super::fulltext::Indexed::new(&cover, &dir, needle))
+        });
         let filter = ContentFilter {
             cancel: Arc::new(AtomicBool::new(false)),
             read: Arc::new(AtomicUsize::new(0)),
@@ -935,6 +945,7 @@ impl Explorer {
             fs: Arc::clone(&self.services.fs),
             matcher,
             dir,
+            indexed,
             cancel: Arc::clone(&filter.cancel),
             read: Arc::clone(&filter.read),
             total: Arc::clone(&filter.total),
@@ -1030,7 +1041,13 @@ impl Reading {
                             return;
                         }
                         let path = self.dir.join(&*entry.name);
-                        let hit = self.matcher.find_in(&*self.fs, &path, &self.cancel);
+                        // Added in the toxomo/Arke fork: the index answers for a file it knows as
+                        // it is now; the line isn't shown in the list, so an empty one stands in.
+                        let hit = match self.indexed.as_ref().and_then(|indexed| indexed.has(entry))
+                        {
+                            Some(has) => has.then(String::new),
+                            None => self.matcher.find_in(&*self.fs, &path, &self.cancel),
+                        };
                         self.read.fetch_add(1, Ordering::Relaxed);
                         if hit.is_some() {
                             found.store(true, Ordering::Relaxed);

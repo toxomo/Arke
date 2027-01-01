@@ -58,6 +58,8 @@ pub(crate) struct Search {
     /// The results are what has the tags asked for (`tagging/search.rs`), not the walk's or the
     /// index's.
     pub(super) tagged: Option<super::tagging::TagSearch>,
+    /// The results are what the full-text index found (`fulltext.rs`), not the walk's.
+    pub(super) fulltext: Option<super::fulltext::FulltextSearch>,
     /// The results are what is on the shelf (`shelf_ops.rs`), listed again whenever it changes
     /// for as long as this is held. `mode` is on meanwhile, with nothing typed too.
     pub(super) shelf: Option<gpui::Subscription>,
@@ -84,6 +86,7 @@ impl Search {
             renamed: Vec::new(),
             stale: false,
             tagged: None,
+            fulltext: None,
             shelf: None,
             cursor: None,
             scroll: UniformListScrollHandle::new(),
@@ -103,6 +106,7 @@ impl Search {
         self.renamed.clear();
         self.stale = false;
         self.tagged = None;
+        self.fulltext = None;
         self.shelf = None;
         self.cursor = None;
         self.global = false;
@@ -157,6 +161,7 @@ impl Explorer {
         if self.nothing_to_search() {
             // No query means no walk; keep an existing walk so typing again doesn't restart it.
             self.search.tagged = None;
+            self.search.fulltext = None;
             self.search.results = None;
             self.search.cursor = None;
             if self.search.root.is_some() {
@@ -167,7 +172,13 @@ impl Explorer {
             cx.notify();
             return;
         }
+        // Whichever of these takes it, the one before is dropped (`fulltext.rs`).
+        self.search.fulltext = None;
         if self.search_tagged(super::search_select::Fresh::Query, cx) {
+            return;
+        }
+        // Added in the toxomo/Arke fork: a search for contents in an indexed folder.
+        if self.search_fulltext(super::search_select::Fresh::Query, cx) {
             return;
         }
         let Some(root) = self

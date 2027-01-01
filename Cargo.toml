@@ -52,6 +52,7 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 md5 = "0.8"
 arke-core = { path = "crates/core" }
 arke-formats = { path = "crates/formats" }
+arke-fulltext = { path = "crates/fulltext" }
 arke-indexd = { path = "crates/indexd" }
 arke-lang = { path = "crates/lang" }
 arke-notes = { path = "crates/notes" }

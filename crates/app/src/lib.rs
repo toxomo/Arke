@@ -108,6 +108,8 @@ mod folder_views;
 mod follow_settings;
 mod frame_probe;
 mod fresh_redraw;
+// Added in the toxomo/Arke fork: the full-text index.
+mod fulltext;
 mod global_hotkey;
 mod global_search;
 mod home;
@@ -662,6 +664,21 @@ fn app_main(mut args: Args) {
                 None
             } else {
                 shelf::default_path()
+            },
+            cx,
+        );
+        // Added in the toxomo/Arke fork: the full-text index. As the shelf; the indexes are in
+        // the cache folder.
+        fulltext::FulltextStore::init(
+            if bench.is_some() {
+                None
+            } else {
+                fulltext::FulltextStore::default_path()
+            },
+            if bench.is_some() {
+                None
+            } else {
+                fulltext::FulltextStore::default_cache()
             },
             cx,
         );
