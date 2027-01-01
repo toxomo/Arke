@@ -2296,6 +2296,8 @@ const TEST_HOOKS: &[(&str, &str)] = &[
         "app/explorer/preview/pdf_pane.rs pane_pdf_pages_for_test",
         DRAWN,
     ),
+    // Added in the toxomo/Arke fork: the marks of a full-text hit.
+    ("app/explorer/preview/pdf_marks.rs marks_for_test", INSIDE),
     ("app/explorer/preview/text.rs indexed_for_test", INSIDE),
     ("app/explorer/preview/text.rs line_for_test", DRAWN),
     (

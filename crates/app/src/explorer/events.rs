@@ -281,6 +281,8 @@ impl Explorer {
             event @ (AppEvent::Preview { .. }
             | AppEvent::PreviewUnpacked { .. }
             | AppEvent::PanePdfPage(_)
+            // Added in the toxomo/Arke fork: the marks of a full-text hit.
+            | AppEvent::PanePdfMarks(_)
             | AppEvent::PreviewText { .. }
             | AppEvent::PreviewCreated { .. }
             | AppEvent::PreviewMedia { .. }

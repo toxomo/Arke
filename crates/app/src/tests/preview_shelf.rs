@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::explorer::drop_policy::{Role, Target};
-use crate::explorer::{PreviewBody, ShelfDrag};
+use crate::explorer::{FulltextHit, PreviewBody, ShelfDrag};
 use crate::shelf::ShelfStore;
 use arke_core::entry::CloudSync;
 use arke_core::filetype::FileKind;
@@ -1148,12 +1148,62 @@ fn the_pane_scrolls_through_every_pdf_page(cx: &mut TestAppContext) {
 }
 
 /// Asks a page for the item under the cursor, as the pane does on every frame the cursor is on
-/// a full-text hit (`Explorer::fulltext_page`).
-fn ask_page(cx: &mut TestAppContext, view: &Entity<Explorer>, path: &str, page: u32) {
+/// a full-text hit (`Explorer::fulltext_hit`): with `needle` to mark there. Waits for the page
+/// to be read for its marks, of which `marks` are found.
+fn ask_hit(
+    cx: &mut VisualTestContext,
+    view: &Entity<Explorer>,
+    path: &str,
+    page: u32,
+    needle: &str,
+    marks: usize,
+) {
+    let hit = FulltextHit {
+        page,
+        needle: Arc::from(needle),
+    };
     view.update(cx, |v, cx| {
         v.preview
-            .update(cx, |p, cx| p.ask_page(Path::new(path), Some(page), cx));
+            .update(cx, |p, cx| p.ask_hit(Path::new(path), Some(&hit), cx));
     });
+    wait_until_app(cx, view, &format!("page {page} read for marks"), |v, cx| {
+        v.preview.read(cx).marks_for_test() == Some((page - 1, marks))
+    });
+}
+
+/// A PDF of one page that says `text` in Helvetica 10 from (72, 700): 5 wide each glyph, as a
+/// hit is found in (`explorer/preview/pdf_marks.rs`).
+fn pdf_saying(text: &str) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let said = format!("BT /F1 10 Tf 72 700 Td ({text}) Tj ET\n");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> >> >>"
+            .to_owned(),
+        format!("<< /Length {} >>\nstream\n{said}endstream", said.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut out = String::from("%PDF-1.4\n");
+    let mut at = Vec::new();
+    for (n, object) in objects.iter().enumerate() {
+        at.push(out.len());
+        let _ = writeln!(out, "{} 0 obj", n + 1);
+        let _ = writeln!(out, "{object}");
+        let _ = writeln!(out, "endobj");
+    }
+    let xref = out.len();
+    let _ = write!(out, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for at in at {
+        let _ = writeln!(out, "{at:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    );
+    out.into_bytes()
 }
 
 /// A page asked for the item under the cursor is the one Quick Look shows: once per ask, so the
@@ -1170,16 +1220,16 @@ fn quick_look_shows_the_page_asked_for_the_item(cx: &mut TestAppContext) {
     assert!(view.update(cx, |v, _| v.quick_look.open));
     wait_page(cx, &view, 0);
     // Asked for page 3 (from 1).
-    ask_page(cx, &view, r"C:\p\a.pdf", 3);
+    ask_hit(cx, &view, r"C:\p\a.pdf", 3, "", 0);
     wait_page(cx, &view, 2);
     // Turned by hand, then asked the same again: it stays where the hand left it.
     cx.simulate_keystrokes("right");
     wait_page(cx, &view, 3);
-    ask_page(cx, &view, r"C:\p\a.pdf", 3);
+    ask_hit(cx, &view, r"C:\p\a.pdf", 3, "", 0);
     cx.run_until_parked();
     assert_eq!(view.update(cx, |v, cx| pdf_page(v, cx)), Some((3, 5)));
     // Another page: gone to.
-    ask_page(cx, &view, r"C:\p\a.pdf", 1);
+    ask_hit(cx, &view, r"C:\p\a.pdf", 1, "", 0);
     wait_page(cx, &view, 0);
 }
 
@@ -1198,7 +1248,7 @@ fn the_pane_opens_a_pdf_at_the_page_asked_for(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down");
     wait_page(cx, &view, 0);
     // Asked for the last page (from 1): it is in view, and the first isn't.
-    ask_page(cx, &view, r"C:\p\a.pdf", 5);
+    ask_hit(cx, &view, r"C:\p\a.pdf", 5, "", 0);
     wait_until_app(cx, &view, "last page", |v, cx| {
         v.preview
             .read(cx)
@@ -1225,12 +1275,113 @@ fn the_pane_opens_a_pdf_at_the_page_asked_for(cx: &mut TestAppContext) {
             .pane_pdf_pages_for_test()
             .is_some_and(|p| p.contains(&0))
     });
-    ask_page(cx, &view, r"C:\p\a.pdf", 5);
+    ask_hit(cx, &view, r"C:\p\a.pdf", 5, "", 0);
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("pane-pdf-page-1").is_some(),
         "the same ask again doesn't move the list"
     );
+}
+
+/// A full-text hit is marked where it is on the page: the file is read for the places of what
+/// was looked for, and each is drawn over the page where the text is, in the pane's list and in
+/// Quick Look; nothing is marked for what isn't on the page.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_full_text_hit_is_marked_where_it_is_on_the_page(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100)]);
+    fs.set_content(Path::new(r"C:\p\a.pdf"), pdf_saying("the needle"));
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    show_preview_pane(cx);
+    cx.simulate_keystrokes("down");
+    wait_page(cx, &view, 0);
+    wait_until_app(cx, &view, "first pages", |v, cx| {
+        v.preview
+            .read(cx)
+            .pane_pdf_pages_for_test()
+            .is_some_and(|p| p.contains(&0))
+    });
+    // Nothing is marked until a hit is asked for.
+    assert!(cx.debug_bounds("pane-pdf-mark-0").is_none());
+    // Asked for "needle" on page 1 (from 1): the file is read, and its one place is drawn over
+    // the page where the text is: "the " is 20 wide, so from 92, 698 up, 30 wide and 10 tall.
+    ask_hit(cx, &view, r"C:\p\a.pdf", 1, "Needle", 1);
+    cx.run_until_parked();
+    let list = cx
+        .debug_bounds("pane-pdf-pages")
+        .expect("the page list is drawn");
+    let row = cx.debug_bounds("pane-pdf-page-1").expect("the page's row");
+    // The fake's page is as wide as it is tall (its picture is clamped to 40 by 40).
+    let (rw, rh) = shell.pdf_renders.lock()[0].2;
+    let aspect = rw.clamp(1, 40) as f32 / rh.clamp(1, 40) as f32;
+    let area = gpui::size(row.size.width, row.size.height - crate::theme::s_8());
+    let wide = f32::from(area.width).min(f32::from(area.height) * aspect);
+    let tall = wide / aspect;
+    let page = gpui::point(
+        f32::from(row.origin.x) + (f32::from(area.width) - wide) / 2.,
+        f32::from(row.origin.y) + (f32::from(area.height) - tall) / 2.,
+    );
+    let mark = cx
+        .debug_bounds("pane-pdf-mark-0")
+        .expect("the mark is drawn");
+    let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+    let said =
+        format!("{mark:?} over {page:?} {wide} by {tall}, in the row {row:?} of the list {list:?}");
+    assert!(
+        near(f32::from(mark.origin.x), page.x + wide * 92.0 / 612.0),
+        "{said}"
+    );
+    assert!(
+        near(f32::from(mark.size.width), wide * 30.0 / 612.0),
+        "{said}"
+    );
+    assert!(
+        near(f32::from(mark.origin.y), page.y + tall * 84.0 / 792.0),
+        "{said}"
+    );
+    assert!(
+        near(f32::from(mark.size.height), tall * 10.0 / 792.0),
+        "{said}"
+    );
+    // Quick Look opens on the page asked for, with the mark over it; a page turned to has none,
+    // and back it has.
+    cx.simulate_keystrokes("space");
+    assert!(view.update(cx, |v, _| v.quick_look.open));
+    wait_page(cx, &view, 0);
+    wait_drawn(cx, "ql-pdf-mark-0", true);
+    cx.simulate_keystrokes("right");
+    wait_page(cx, &view, 1);
+    wait_drawn(cx, "ql-pdf-mark-0", false);
+    cx.simulate_keystrokes("left");
+    wait_page(cx, &view, 0);
+    wait_drawn(cx, "ql-pdf-mark-0", true);
+    // What isn't on the page marks nothing; a page the file doesn't have neither.
+    ask_hit(cx, &view, r"C:\p\a.pdf", 1, "nothing here", 0);
+    wait_drawn(cx, "ql-pdf-mark-0", false);
+    wait_drawn(cx, "pane-pdf-mark-0", false);
+    ask_hit(cx, &view, r"C:\p\a.pdf", 2, "needle", 0);
+    wait_page(cx, &view, 1);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ql-pdf-mark-0").is_none());
+}
+
+/// Runs the window until something named `selector` is drawn, or isn't any more.
+fn wait_drawn(cx: &mut VisualTestContext, selector: &'static str, drawn: bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        if cx.debug_bounds(selector).is_some() == drawn {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {selector} drawn: {drawn}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// A presentation in the preview pane lists every slide: the embedded thumbnail as the first, the

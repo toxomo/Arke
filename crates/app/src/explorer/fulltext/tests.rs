@@ -49,7 +49,7 @@ fn searching(
             index: Arc::new(Index::new(documents)),
         },
         root: root.to_path_buf(),
-        needle: needle.to_owned(),
+        needle: Arc::<str>::from(needle),
         query: Query {
             content: Some(needle.to_owned()),
             ..Query::default()

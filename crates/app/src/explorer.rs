@@ -65,6 +65,7 @@ mod frame;
 mod fresh;
 // Added in the toxomo/Arke fork: the full-text index.
 mod fulltext;
+pub(crate) use fulltext::FulltextHit;
 mod get_access;
 pub(crate) mod groups;
 mod held_up;
@@ -635,6 +636,8 @@ pub(crate) enum AppEvent {
     },
     /// A page rendered for the preview pane's page list
     PanePdfPage(preview::RenderedPage),
+    /// Added in the toxomo/Arke fork: a PDF page read for the places of a full-text hit
+    PanePdfMarks(preview::Located),
     /// More of a previewed text file: its index, or lines read as they come into view.
     PreviewText {
         generation: u64,

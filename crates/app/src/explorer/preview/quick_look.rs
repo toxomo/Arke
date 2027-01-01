@@ -274,16 +274,20 @@ impl PreviewPane {
     /// sits in a scroll view: the wheel scrolls it, then turns the page.
     pub(super) fn pdf_look(&self, view: &PdfView, cx: &mut Context<Self>) -> AnyElement {
         let controls = (view.render.pages > 1).then(|| Self::page_controls(view, cx));
+        // Added in the toxomo/Arke fork: the marks of a full-text hit, on the page it is on.
+        let marks = self.marks_on(view.page);
         if self.doc_zoom() <= 1. {
             return div()
                 .size_full()
                 .pt(pdf_pad())
                 .px(pdf_pad())
                 .pb(pdf_pad_bottom())
-                .child(Self::pdf_page_view(
+                .child(super::pdf_marks::marked_page(
                     &view.render,
                     self.look_pdf_area(),
                     true,
+                    &marks,
+                    "ql",
                 ))
                 .children(controls)
                 .into_any_element();
@@ -298,10 +302,18 @@ impl PreviewPane {
             .w(page.width)
             .h(page.height)
             .flex_none()
+            .relative()
             .rounded(theme::r_4())
             .overflow_hidden()
             .shadow(theme::elev_float())
-            .child(img(Arc::clone(&view.render.image)).size_full());
+            .child(img(Arc::clone(&view.render.image)).size_full())
+            // Added in the toxomo/Arke fork: the marks of a full-text hit, over the page.
+            .children(
+                marks
+                    .iter()
+                    .enumerate()
+                    .map(|(n, mark)| super::pdf_marks::mark_view(mark, Point::default(), page, "ql", n)),
+            );
         // Sized explicitly: centered while narrower than the stage, scrolling sideways when wider.
         let width = (page.width + pdf_pad() * 2.).max(self.look_area().width);
         let scroller = div()

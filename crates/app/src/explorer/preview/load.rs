@@ -988,18 +988,18 @@ fn note_decoding(path: &Path, bytes: &[u8], found: Option<arke_core::text::TextE
 }
 
 impl PreviewPane {
-    /// Shows `entry` at `path`, which the pane's cursor or selection is on, and a PDF at `page`
-    /// (from 1) when a search hit says so. Called on every frame the preview is on: it reads the
-    /// item only when it is another one, or the same name saved again.
+    /// Shows `entry` at `path`, which the pane's cursor or selection is on, and a PDF at the
+    /// page of a full-text search's `hit` when there is one. Called on every frame the preview is
+    /// on: it reads the item only when it is another one, or the same name saved again.
     pub(in crate::explorer) fn show(
         &mut self,
         path: PathBuf,
         entry: Entry,
-        page: Option<u32>,
+        hit: Option<&crate::explorer::FulltextHit>,
         cx: &mut Context<Self>,
     ) {
-        // Added in the toxomo/Arke fork: the page of a full-text hit.
-        self.ask_page(&path, page, cx);
+        // Added in the toxomo/Arke fork: the page of a full-text hit, and its marks.
+        self.ask_hit(&path, hit, cx);
         let pdf_target = self.pdf_target();
         let mut same_item = false;
         if let Some(preview) = self.preview.as_mut().filter(|p| p.path == path) {
@@ -1315,7 +1315,7 @@ impl PreviewPane {
             self.previewer.look_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.preview = preview;
-        // Added in the toxomo/Arke fork: a page waited for this item's PDF: there now.
+        // Added in the toxomo/Arke fork: a page waited for this item's PDF: there.
         self.go_to_wanted_page(cx);
     }
 

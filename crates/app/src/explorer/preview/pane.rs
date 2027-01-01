@@ -167,11 +167,13 @@ pub(crate) struct PreviewPane {
     /// Redraws when the display preferences it draws from change: the boundary's place, dates
     /// and size units.
     _redraw: Vec<gpui::Subscription>,
-    // Added in the toxomo/Arke fork: the page a full-text hit is on (`pdf_pane.rs`).
+    // Added in the toxomo/Arke fork: the page a full-text hit is on (`pdf_pane.rs`), and where
+    // the hit is on it, to mark it (`pdf_marks.rs`).
     /// The page last asked for an item, with its path: the same ask again is nothing new.
     pub(super) page_asked: Option<(PathBuf, u32)>,
     /// The page to go to when its PDF is on screen.
     pub(super) page_wanted: Option<(PathBuf, u32)>,
+    pub(super) marks: super::pdf_marks::PdfMarks,
 }
 
 impl gpui::EventEmitter<PreviewEvent> for PreviewPane {}
@@ -197,6 +199,7 @@ impl PreviewPane {
             ),
             page_asked: None,
             page_wanted: None,
+            marks: super::pdf_marks::PdfMarks::default(),
         }
     }
 
@@ -1776,7 +1779,16 @@ impl PreviewPane {
                             if view.render.pages > 1 {
                                 self.pane_pdf_pages(view, shown, cx)
                             } else {
-                                Self::pdf_page_view(&view.render, shown, false)
+                                // Added in the toxomo/Arke fork: with the marks of a full-text hit
+                                // on this page, which is the first.
+                                let marks = self.marks_on(0);
+                                super::pdf_marks::marked_page(
+                                    &view.render,
+                                    shown,
+                                    false,
+                                    &marks,
+                                    "pane",
+                                )
                             }
                         } else if let PreviewBody::Slides(view) = &preview.body
                             && view.deck.slides.len() > 1

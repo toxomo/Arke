@@ -14,7 +14,8 @@
 //!   Markdown is parsed (`arke_core::markdown`) and laid out like GitHub.
 //! - PDFs: rendered by Windows (`platform/src/windows/pdf.rs`), sized for the space in device pixels. The pane
 //!   scrolls through every page (`explorer/preview/pdf_pane.rs`), Quick Look turns them (Left/Right, Page
-//!   Up/Down, Home/End). Recent Quick Look pages are cached per tab.
+//!   Up/Down, Home/End). Recent Quick Look pages are cached per tab. Added in the toxomo/Arke fork: the
+//!   page a full-text search's hit is on is marked where the hit is (`explorer/preview/pdf_marks.rs`).
 //! - SVG: rendered with GPUI's own SVG renderer (the same resvg that draws Arke's icons) to an
 //!   image; no third-party handlers.
 //! - Plain `.gz` (one compressed file, not `.tar.gz`): the inner file's name and uncompressed size,
@@ -74,6 +75,8 @@ mod load;
 mod office;
 mod pane;
 mod pdf_pane;
+// Added in the toxomo/Arke fork: the marks of a full-text hit on a PDF page.
+mod pdf_marks;
 mod quick_look;
 mod select;
 mod text;
@@ -85,6 +88,7 @@ use crate::theme;
 pub(super) use load::media_details_of;
 pub(super) use pane::preview_frame;
 pub(crate) use pane::{PreviewEvent, PreviewIcon, PreviewPane, PreviewProps, program_rows};
+pub(crate) use pdf_marks::Located;
 pub(crate) use pdf_pane::RenderedPage;
 pub(super) use select::{TextSelect, select_runs, text_piece};
 use text::TextHead;
@@ -580,10 +584,11 @@ impl Explorer {
             self.preview.update(cx, PreviewPane::clear);
             return;
         };
-        // Added in the toxomo/Arke fork: the page a full-text hit is on.
-        let page = self.fulltext_page(&path);
+        // Added in the toxomo/Arke fork: the page a full-text hit is on, to show it there and
+        // mark the hit.
+        let hit = self.fulltext_hit(&path);
         self.preview
-            .update(cx, |p, cx| p.show(path, entry, page, cx));
+            .update(cx, |p, cx| p.show(path, entry, hit.as_ref(), cx));
     }
 
     /// Does what the preview asked.
@@ -687,6 +692,8 @@ impl Explorer {
             AppEvent::Preview { generation, data } => p.handle_preview(generation, data, cx),
             AppEvent::PreviewUnpacked { generation, copy } => p.unpacked(generation, copy),
             AppEvent::PanePdfPage(page) => p.handle_pane_pdf_page(page, cx),
+            // Added in the toxomo/Arke fork: the marks of a full-text hit.
+            AppEvent::PanePdfMarks(located) => p.handle_marks(located, cx),
             AppEvent::PreviewText { generation, update } => {
                 p.handle_preview_text(generation, update, cx);
             }

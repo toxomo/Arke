@@ -33,11 +33,21 @@ use crate::fulltext::{Cover, FulltextStore};
 /// The page (from 1) a file's first hit is on, by the file's path.
 type Pages = HashMap<PathBuf, u32>;
 
+/// A hit of the full-text search in a PDF, as the index found it: the page (from 1) its first
+/// place is on and what was looked for, for the preview to open the file there and mark the hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FulltextHit {
+    pub page: u32,
+    pub needle: Arc<str>,
+}
+
 /// The results on screen come from the index. Dropping it stops its thread.
 pub(in crate::explorer) struct FulltextSearch {
     cancel: Arc<AtomicBool>,
     /// Of each file listed, the page its hit is on: the preview opens the file there.
     pages: Pages,
+    /// What was looked for: the preview marks it on the page it opens a file at.
+    needle: Arc<str>,
     _task: Task<()>,
 }
 
@@ -53,7 +63,7 @@ struct Searching {
     cover: Cover,
     /// The folder searched: only what is in it is listed.
     root: PathBuf,
-    needle: String,
+    needle: Arc<str>,
     query: Query,
     similar: bool,
     generation: Gen,
@@ -233,7 +243,7 @@ impl Explorer {
             return false;
         }
         let query = self.search_query();
-        let Some(needle) = query.content_needle().map(str::to_owned) else {
+        let Some(needle) = query.content_needle().map(Arc::<str>::from) else {
             self.search.fulltext = None;
             return false;
         };
@@ -263,7 +273,7 @@ impl Explorer {
             fs: Arc::clone(&self.services.fs),
             cover,
             root,
-            needle,
+            needle: Arc::clone(&needle),
             query,
             similar: self.similar_opened(),
             generation: self.search.service.current_gen(),
@@ -291,6 +301,7 @@ impl Explorer {
         self.search.fulltext = Some(FulltextSearch {
             cancel,
             pages: Pages::new(),
+            needle,
             _task: task,
         });
         if why == Fresh::Query {
@@ -301,10 +312,16 @@ impl Explorer {
         true
     }
 
-    /// The page (from 1) the full-text search found its hit on in the file at `path`, for the
-    /// preview to open it there; `None` when the results aren't the index's or it has no page.
-    pub(in crate::explorer) fn fulltext_page(&self, path: &Path) -> Option<u32> {
-        self.search.fulltext.as_ref()?.pages.get(path).copied()
+    /// The full-text search's hit in the file at `path`: its page (from 1) and what was looked
+    /// for, for the preview to open the file there and mark the hit; `None` when the results
+    /// aren't the index's or it has no page.
+    pub(in crate::explorer) fn fulltext_hit(&self, path: &Path) -> Option<FulltextHit> {
+        let search = self.search.fulltext.as_ref()?;
+        let page = search.pages.get(path).copied()?;
+        Some(FulltextHit {
+            page,
+            needle: Arc::clone(&search.needle),
+        })
     }
 }
 

@@ -13,7 +13,7 @@
 //! is instead of being rendered again.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{
@@ -24,6 +24,8 @@ use rust_i18n::t;
 
 use super::super::{AppEvent, spawn_thread};
 use super::pane::PreviewPane;
+// Added in the toxomo/Arke fork: the marks of a full-text hit.
+use super::pdf_marks::Mark;
 use super::{PdfPage, PdfView, PreviewBody};
 use crate::shell::Shell;
 use crate::theme;
@@ -273,6 +275,9 @@ impl PreviewPane {
         let generation = self.previewer.generation;
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
+        // Added in the toxomo/Arke fork: the marks of a full-text hit, asked of the preview before
+        // its PDF is borrowed below.
+        let marked = self.marks_on_shown();
         let Some(preview) = self.preview.as_mut() else {
             return Vec::new();
         };
@@ -348,7 +353,13 @@ impl PreviewPane {
                     .pb(gap())
                     .debug_selector(move || format!("pane-pdf-page-{}", page + 1))
                     .child(if let Some(render) = image {
-                        Self::pdf_page_view(render, area, false)
+                        // Added in the toxomo/Arke fork: with the marks of a full-text hit, when
+                        // this is the page it is on.
+                        let marks: &[Mark] = marked
+                            .as_ref()
+                            .filter(|(asked, _)| *asked == page)
+                            .map_or(&[], |(_, marks)| &marks[..]);
+                        super::pdf_marks::marked_page(render, area, false, marks, "pane")
                     } else {
                         // Until it renders: a blank sheet of the slot's shape, pulsing like the
                         // other placeholders (still once it failed, so nothing keeps drawing).
@@ -431,33 +442,8 @@ impl PreviewPane {
         }
     }
 
-    // Added in the toxomo/Arke fork: the page a full-text hit is on (`explorer/fulltext.rs`).
-
-    /// Notes the page (from 1) to show the PDF at `path` at. Asked on every frame the pane's
-    /// cursor is on the item, so only another page, or the same for another path, is a new ask:
-    /// the preview goes there once, and is scrolled freely after.
-    pub(crate) fn ask_page(&mut self, path: &Path, page: Option<u32>, cx: &mut Context<Self>) {
-        if let Some(page) = page {
-            let asked = (path.to_path_buf(), page);
-            if self.page_asked != Some(asked.clone()) {
-                self.page_asked = Some(asked.clone());
-                self.page_wanted = Some(asked);
-                self.go_to_wanted_page(cx);
-            }
-        }
-        // Another item than the one a page was asked for: nothing is waited for any more.
-        if self.page_wanted.as_ref().is_some_and(|(at, _)| at != path) {
-            self.page_wanted = None;
-        }
-    }
-
-    /// The page to show `path` at when it is shown next: for a file the cursor goes to in its
-    /// folder, from a search hit.
-    pub(crate) fn ask_page_at(&mut self, path: PathBuf, page: u32, cx: &mut Context<Self>) {
-        self.page_asked = Some((path.clone(), page));
-        self.page_wanted = Some((path, page));
-        self.go_to_wanted_page(cx);
-    }
+    // Added in the toxomo/Arke fork: the page a full-text hit is on, and where it is on that
+    // page, are asked of `pdf_marks.rs`.
 
     /// Goes to the page asked for the PDF on screen, if it is on screen: the pane's list scrolls
     /// to it, and Quick Look shows it. Asked once for a page: nothing keeps the preview there.

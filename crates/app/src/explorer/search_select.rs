@@ -617,10 +617,11 @@ impl Explorer {
             return;
         };
         let path = root.join(&*hit.rel);
-        // Added in the toxomo/Arke fork: a full-text hit's page goes with it to its file.
-        if let Some(page) = self.fulltext_page(&path) {
+        // Added in the toxomo/Arke fork: a full-text hit's page goes with it to its file, and
+        // the hit is marked there.
+        if let Some(hit) = self.fulltext_hit(&path) {
             self.preview
-                .update(cx, |p, cx| p.ask_page_at(path.clone(), page, cx));
+                .update(cx, |p, cx| p.ask_hit_at(path.clone(), hit, cx));
         }
         if let Some(parent) = path.parent() {
             self.navigate_selecting(
