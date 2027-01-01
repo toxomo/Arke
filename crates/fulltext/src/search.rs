@@ -15,6 +15,9 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use crate::document::{Document, page_of, page_range};
 use crate::query::{Mode, PhraseKind, analyze};
@@ -77,16 +80,23 @@ pub struct FileHits {
     pub hits: Vec<Hit>,
 }
 
-/// The documents of a folder, ready to be searched.
+/// The documents of a folder, ready to be searched. Searched from more than one thread at once:
+/// the lower-case text is made as a document is first asked for.
 #[derive(Debug, Default)]
 pub struct Index {
     docs: Vec<Document>,
     /// CJK term → the documents that contain it, ascending.
     postings: HashMap<Box<str>, Vec<u32>>,
     /// Lower-case text by document: what case-insensitive searches read.
-    lower: HashMap<usize, Box<str>>,
-    /// Bytes in `lower`.
-    lower_bytes: usize,
+    lower: Mutex<Lower>,
+}
+
+/// The lower-case text of the documents read so far.
+#[derive(Debug, Default)]
+struct Lower {
+    texts: HashMap<usize, Arc<str>>,
+    /// Bytes in `texts`.
+    bytes: usize,
 }
 
 impl Index {
@@ -101,8 +111,7 @@ impl Index {
         Self {
             docs,
             postings,
-            lower: HashMap::new(),
-            lower_bytes: 0,
+            lower: Mutex::default(),
         }
     }
 
@@ -112,7 +121,7 @@ impl Index {
     }
 
     /// The documents the query is in, the ones with the most hits first, then by path.
-    pub fn search(&mut self, query: &str, opts: &Options) -> Vec<FileHits> {
+    pub fn search(&self, query: &str, opts: &Options) -> Vec<FileHits> {
         let analyzed = analyze(query, opts.mode, opts.case_sensitive);
         if analyzed.phrases.is_empty() {
             return Vec::new();
@@ -120,15 +129,11 @@ impl Index {
 
         let mut results = Vec::new();
         for id in self.candidates(&analyzed.cjk_terms) {
-            self.keep_lower(id);
             let doc = &self.docs[id];
             let name_folded = (!opts.case_sensitive).then(|| doc.path.to_lowercase());
             let name = name_folded.as_deref().unwrap_or(doc.path.as_str());
-            let text = if opts.case_sensitive {
-                doc.text.as_str()
-            } else {
-                self.lower[&id].as_ref()
-            };
+            let folded = (!opts.case_sensitive).then(|| self.keep_lower(id));
+            let text = folded.as_deref().unwrap_or(doc.text.as_str());
 
             let mut offsets: Vec<usize> = Vec::new();
             let (mut name_hits, mut any, mut all) = (0usize, false, true);
@@ -206,17 +211,21 @@ impl Index {
     }
 
     /// Makes sure the lower-case text of document `id` is kept.
-    fn keep_lower(&mut self, id: usize) {
-        if self.lower.contains_key(&id) {
-            return;
+    /// The lower-case text of document `id`, made if it wasn't yet. Kept for the next search up to
+    /// a budget.
+    fn keep_lower(&self, id: usize) -> Arc<str> {
+        if let Some(text) = self.lower.lock().texts.get(&id) {
+            return Arc::clone(text);
         }
-        let folded: Box<str> = self.docs[id].text.to_lowercase().into_boxed_str();
-        if self.lower_bytes + folded.len() > LOWER_BUDGET {
-            self.lower.clear();
-            self.lower_bytes = 0;
+        let folded: Arc<str> = self.docs[id].text.to_lowercase().into();
+        let mut lower = self.lower.lock();
+        if lower.bytes + folded.len() > LOWER_BUDGET {
+            lower.texts.clear();
+            lower.bytes = 0;
         }
-        self.lower_bytes += folded.len();
-        self.lower.insert(id, folded);
+        lower.bytes += folded.len();
+        lower.texts.insert(id, Arc::clone(&folded));
+        folded
     }
 }
 
@@ -277,7 +286,7 @@ mod tests {
     }
 
     fn search(docs: Vec<Document>, query: &str) -> (Index, Vec<String>) {
-        let mut index = Index::new(docs);
+        let index = Index::new(docs);
         let found = index.search(query, &Options::default());
         let paths = found
             .iter()
@@ -332,7 +341,7 @@ mod tests {
             doc("b.pdf", "apple only"),
         ];
         assert_eq!(search(docs.clone(), "apple banana").1, ["a.pdf"]);
-        let mut index = Index::new(docs);
+        let index = Index::new(docs);
         let found = index.search(
             "apple cherry",
             &Options {
@@ -371,7 +380,7 @@ mod tests {
 
     #[test]
     fn hits_are_on_their_pages_with_a_snippet() {
-        let mut index = Index::new(vec![doc(
+        let index = Index::new(vec![doc(
             "a.pdf",
             "first page\x0csecond page\x0cthe needle is here",
         )]);

@@ -230,7 +230,7 @@ fn all(ask: &Ask) -> Result<(), Box<dyn Error>> {
         compare_with(Path::new(old), &documents, ask.sample.as_deref())?;
     }
 
-    let mut index = Index::new(documents.clone());
+    let index = Index::new(documents.clone());
     for query in &ask.queries {
         let started = Instant::now();
         let hits = index.search(query, &Options::default());

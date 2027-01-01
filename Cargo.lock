@@ -443,6 +443,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "lopdf",
+ "parking_lot",
  "serde",
  "serde_json",
  "sha2 0.11.1",
