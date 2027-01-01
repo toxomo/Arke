@@ -21,9 +21,9 @@ use std::path::Path;
 
 use arke_core::filetype::{FileKind, kind_for_extension};
 use arke_core::office::{OfficeError, OfficeKind, office_kind, search_text};
-use arke_core::pdf_text::{self, WholeError};
 
 use crate::document::PAGE_BREAK;
+use crate::pdf::{self, ReadError as PdfError};
 use crate::tokenize::normalize;
 
 /// Most bytes of a text file that are read.
@@ -140,11 +140,16 @@ fn read_pdf(
     max_text_bytes: usize,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<Extracted, ReadError> {
-    let file = File::open(path).map_err(io_error)?;
-    let pages = pdf_text::all_page_texts(BufReader::new(file), stop).map_err(|why| match why {
-        WholeError::Encrypted => ReadError::Password,
-        WholeError::Stopped => ReadError::Stopped,
-        WholeError::Unreadable => ReadError::Failed("not a readable PDF".to_owned()),
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(io_error)?
+        .take(pdf::MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    let pages = pdf::page_texts(&bytes, stop).map_err(|why| match why {
+        PdfError::Encrypted => ReadError::Password,
+        PdfError::Stopped => ReadError::Stopped,
+        PdfError::Unreadable => ReadError::Failed("not a readable PDF".to_owned()),
     })?;
     // Pages past the size kept are counted, but not kept.
     let mut text = String::new();

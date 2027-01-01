@@ -85,61 +85,6 @@ pub fn search_text<T>(
     None
 }
 
-/// Largest PDF read whole, for a full-text index (arke-fulltext): the manuals such an index is
-/// for are often past [`MAX_FILE`].
-pub const MAX_WHOLE_FILE: u64 = 256 * 1024 * 1024;
-
-/// Why a PDF's pages couldn't all be read.
-#[derive(Debug, PartialEq, Eq)]
-pub enum WholeError {
-    /// Not a PDF, over [`MAX_WHOLE_FILE`], or broken past reading.
-    Unreadable,
-    /// It needs a password.
-    Encrypted,
-    /// `stop` fired.
-    Stopped,
-}
-
-/// The text of every page, each as [`search_text`] reads it, with no limit on the pages: for a
-/// full-text index, which reads a file once and answers from what it read. A page that can't be
-/// read is an empty one.
-pub fn all_page_texts(
-    reader: impl Read,
-    stop: &mut dyn FnMut() -> bool,
-) -> Result<Vec<String>, WholeError> {
-    let mut bytes = Vec::new();
-    reader
-        .take(MAX_WHOLE_FILE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_why| WholeError::Unreadable)?;
-    if bytes.len() as u64 > MAX_WHOLE_FILE || !is_pdf(&bytes) {
-        return Err(WholeError::Unreadable);
-    }
-    if stop() {
-        return Err(WholeError::Stopped);
-    }
-    let options = LoadOptions {
-        filter: Some(drop_images),
-        max_decompressed_size: Some(MAX_STREAM),
-        ..LoadOptions::default()
-    };
-    let doc =
-        Document::load_mem_with_options(&bytes, options).map_err(|_why| WholeError::Unreadable)?;
-    drop(bytes);
-    // Still encrypted after loading: the empty password didn't open it.
-    if doc.is_encrypted() {
-        return Err(WholeError::Encrypted);
-    }
-    let mut pages = Vec::new();
-    for page in doc.get_pages().into_values() {
-        if stop() {
-            return Err(WholeError::Stopped);
-        }
-        pages.push(page_text(&doc, page, stop).unwrap_or_default());
-    }
-    Ok(pages)
-}
-
 /// A PDF header in the first kilobyte (some writers put junk before it).
 fn is_pdf(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(1024)]
