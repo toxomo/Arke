@@ -288,6 +288,7 @@ fn a_few(ask: &Ask, found: &[build::Found]) -> Result<(), Box<dyn Error>> {
             &ask.folder.join(&file.path),
             kind,
             ask.settings.max_text_bytes,
+            ask.settings.ocr.as_deref(),
             &mut || false,
         ) {
             Ok(read) => (read.pages, read.text, None),

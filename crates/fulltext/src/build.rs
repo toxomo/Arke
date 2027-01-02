@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use crate::document::Document;
@@ -34,13 +35,30 @@ const SKIPPED: &[&str] = &[
 /// Most bytes of text kept of one document.
 pub const MAX_TEXT: usize = 8 * 1024 * 1024;
 
+/// Reads the pages of a PDF that have no text of their own, as a scan has not: the app gives
+/// Windows' own OCR (`arke-platform`); without one the pages are left without text.
+pub trait Ocr: Send + Sync {
+    /// The text of pages `pages` (from 0) of the PDF at `path`, in their order, each a line at a
+    /// time and empty for one that couldn't be read. Asked by `stop` whether to go on before
+    /// each page; the pages after it says not to are left empty.
+    fn read_pages(
+        &self,
+        path: &Path,
+        pages: &[usize],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Vec<String>;
+}
+
 /// What a build reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Settings {
     /// Whether files of text are read too, or documents only.
     pub text_files: bool,
     /// Most bytes of text kept of one document.
     pub max_text_bytes: usize,
+    /// Reads the pages of a PDF that have no text of their own ([`Ocr`]); `None` leaves them as
+    /// they are.
+    pub ocr: Option<Arc<dyn Ocr>>,
 }
 
 impl Default for Settings {
@@ -48,6 +66,7 @@ impl Default for Settings {
         Self {
             text_files: true,
             max_text_bytes: MAX_TEXT,
+            ocr: None,
         }
     }
 }
@@ -250,7 +269,13 @@ pub fn build(
             reading: Some(file.path.as_str()),
         });
         let path = folder.join(&file.path);
-        let (pages, text, error) = match reader::read(&path, *kind, settings.max_text_bytes, stop) {
+        let (pages, text, error) = match reader::read(
+            &path,
+            *kind,
+            settings.max_text_bytes,
+            settings.ocr.as_deref(),
+            stop,
+        ) {
             Ok(read) => (read.pages, read.text, None),
             Err(ReadError::Stopped) => return Err(BuildError::Stopped),
             Err(ReadError::Password) => (0, String::new(), Some(reader::PASSWORD.to_owned())),
