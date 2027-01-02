@@ -538,6 +538,25 @@ impl FulltextStore {
         }
         cx.notify();
     }
+
+    /// The folder `root` as indexed already, with `documents` as they were read: what a build
+    /// leaves, without one (which reads the disk, not a test's file system).
+    #[cfg(test)]
+    pub(crate) fn ready_for_test(
+        &mut self,
+        root: PathBuf,
+        documents: Vec<arke_fulltext::document::Document>,
+    ) {
+        let mut folder = Folder::kept(Stored {
+            path: root,
+            generated_at_ms: 0,
+            documents: 0,
+            pages: 0,
+        });
+        keep(&mut folder, Arc::new(Index::new(documents)), 0);
+        self.folders.retain(|kept| kept.key != folder.key);
+        self.folders.push(folder);
+    }
 }
 
 /// `folder`'s index from now on, with what it holds.

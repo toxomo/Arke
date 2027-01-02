@@ -19,6 +19,7 @@ use std::time::UNIX_EPOCH;
 use arke_core::index_query::Query;
 use arke_core::search::MAX_HITS;
 use arke_core::{Entry, Fs, Gen, SearchResults};
+use arke_fulltext::document::PAGE_BREAK;
 use arke_fulltext::query::Mode;
 use arke_fulltext::search::{Index, Options};
 use gpui::{Context, ScrollStrategy, Task};
@@ -31,7 +32,7 @@ use super::tagging::{Listed, results_of};
 use crate::fulltext::{Cover, FulltextStore};
 
 /// The page (from 1) a file's first hit is on, by the file's path.
-type Pages = HashMap<PathBuf, u32>;
+pub(in crate::explorer) type Pages = HashMap<PathBuf, u32>;
 
 /// A hit of the full-text search in a PDF, as the index found it: the page (from 1) its first
 /// place is on and what was looked for, for the preview to open the file there and mark the hit.
@@ -41,13 +42,32 @@ pub(crate) struct FulltextHit {
     pub needle: Arc<str>,
 }
 
+/// Where the hits a search found are: of a search's results, or of a folder's list filtered by
+/// `content:` (`filters.rs`). Nothing was looked for without `needle`, and then no file has a hit.
+#[derive(Clone, Default)]
+pub(in crate::explorer) struct FulltextHits {
+    /// What was looked for: the preview marks it on the page it opens a file at.
+    pub needle: Option<Arc<str>>,
+    /// Of each file found, the page its hit is on: the preview opens the file there.
+    pub pages: Pages,
+}
+
+impl FulltextHits {
+    /// The hit in the file at `path`; `None` when nothing was looked for or the file has no page.
+    pub(in crate::explorer) fn at(&self, path: &Path) -> Option<FulltextHit> {
+        let page = self.pages.get(path).copied()?;
+        Some(FulltextHit {
+            page,
+            needle: Arc::clone(self.needle.as_ref()?),
+        })
+    }
+}
+
 /// The results on screen come from the index. Dropping it stops its thread.
 pub(in crate::explorer) struct FulltextSearch {
     cancel: Arc<AtomicBool>,
-    /// Of each file listed, the page its hit is on: the preview opens the file there.
-    pages: Pages,
-    /// What was looked for: the preview marks it on the page it opens a file at.
-    needle: Arc<str>,
+    /// Of each file listed, the page its hit is on, and what was looked for.
+    hits: FulltextHits,
     _task: Task<()>,
 }
 
@@ -72,7 +92,7 @@ struct Searching {
 
 impl Searching {
     /// Searches, and sends the results with the page of each file's hit.
-    fn run(self, tx: &flume::Sender<(SearchResults, Pages)>) {
+    fn run(self, tx: &flume::Sender<(SearchResults, FulltextHits)>) {
         // What `content:` asks for is one phrase, wherever in the document.
         let options = Options {
             mode: Mode::Phrase,
@@ -137,7 +157,13 @@ impl Searching {
             &looked,
             false,
         );
-        let _ = tx.send((results, pages));
+        let _ = tx.send((
+            results,
+            FulltextHits {
+                needle: Some(self.needle),
+                pages,
+            },
+        ));
     }
 }
 
@@ -189,13 +215,24 @@ impl Indexed {
         })
     }
 
-    /// Whether the file `entry` has the text, as the index read it. `None` when the index doesn't
-    /// know the file as it is now, not in it or changed since: that one is read as any other.
-    pub(in crate::explorer) fn has(&self, entry: &Entry) -> Option<bool> {
+    /// Of the file `entry`, as the index read it: whether it has the text, and the page (from 1)
+    /// its first place is on when it does (`None` otherwise). `None` altogether when the index
+    /// doesn't know the file as it is now, not in it or changed since: that one is read as any
+    /// other.
+    pub(in crate::explorer) fn hit(&self, entry: &Entry) -> Option<(bool, Option<u32>)> {
         let at = *self.docs.get(&*entry.name)?;
         let doc = self.index.docs().get(at)?;
-        (doc.size == entry.size && doc.mtime_ms == modified_ms(entry))
-            .then(|| doc.text.to_lowercase().contains(&self.needle))
+        (doc.size == entry.size && doc.mtime_ms == modified_ms(entry)).then(|| {
+            // The text is kept a page at a time: the first page with the text has its hit.
+            let page = doc
+                .text
+                .split(PAGE_BREAK)
+                .position(|page| page.to_lowercase().contains(&self.needle));
+            (
+                page.is_some(),
+                page.and_then(|at| u32::try_from(at + 1).ok()),
+            )
+        })
     }
 }
 
@@ -279,15 +316,15 @@ impl Explorer {
             generation: self.search.service.current_gen(),
             cancel: Arc::clone(&cancel),
         };
-        let (tx, rx) = flume::unbounded::<(SearchResults, Pages)>();
+        let (tx, rx) = flume::unbounded::<(SearchResults, FulltextHits)>();
         spawn_thread("fulltext-search", move || searching.run(&tx));
         let task = cx.spawn(async move |this, cx| {
-            while let Ok((results, pages)) = rx.recv_async().await {
+            while let Ok((results, hits)) = rx.recv_async().await {
                 let told = this.update(cx, |this, cx| {
                     // The pages go with their results; the task is this search's own, which is
                     // dropped, and with it the task, when another search takes over.
                     if let Some(search) = this.search.fulltext.as_mut() {
-                        search.pages.clone_from(&pages);
+                        search.hits.clone_from(&hits);
                     }
                     if this.show_search_results(results, why) {
                         cx.notify();
@@ -300,8 +337,7 @@ impl Explorer {
         });
         self.search.fulltext = Some(FulltextSearch {
             cancel,
-            pages: Pages::new(),
-            needle,
+            hits: FulltextHits::default(),
             _task: task,
         });
         if why == Fresh::Query {
@@ -313,15 +349,20 @@ impl Explorer {
     }
 
     /// The full-text search's hit in the file at `path`: its page (from 1) and what was looked
-    /// for, for the preview to open the file there and mark the hit; `None` when the results
-    /// aren't the index's or it has no page.
-    pub(in crate::explorer) fn fulltext_hit(&self, path: &Path) -> Option<FulltextHit> {
-        let search = self.search.fulltext.as_ref()?;
-        let page = search.pages.get(path).copied()?;
-        Some(FulltextHit {
-            page,
-            needle: Arc::clone(&search.needle),
-        })
+    /// for, for the preview to open the file there and mark the hit. Of a search's results, or
+    /// of the folder shown filtered by `content:` over its index; `None` when neither is the
+    /// index's or the file has no page.
+    pub(crate) fn fulltext_hit(&self, path: &Path) -> Option<FulltextHit> {
+        self.search
+            .fulltext
+            .as_ref()
+            .and_then(|search| search.hits.at(path))
+            .or_else(|| {
+                self.filter
+                    .result
+                    .as_ref()
+                    .and_then(|found| found.fulltext.at(path))
+            })
     }
 }
 

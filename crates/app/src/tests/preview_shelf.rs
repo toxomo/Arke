@@ -1384,6 +1384,68 @@ fn wait_drawn(cx: &mut VisualTestContext, selector: &'static str, drawn: bool) {
     }
 }
 
+/// A `content:` filter of a folder whose documents the index read is answered from it, and its
+/// hits go to the preview as a search's do: the file under the cursor opens at the page of its
+/// hit, which is marked there.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_content_filter_answered_from_the_index_marks_the_hit_in_the_preview(cx: &mut TestAppContext) {
+    use arke_fulltext::document::Document;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![file("a.pdf", 100), file("b.txt", 5)]);
+    fs.set_content(Path::new(r"C:\p\a.pdf"), pdf_saying("the needle"));
+    fs.set_content(Path::new(r"C:\p\b.txt"), b"nothing here".to_vec());
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\p");
+    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    show_preview_pane(cx);
+    // The folder's index, as a build leaves it: the files as the list has them.
+    cx.update(|_, cx| {
+        let store = crate::fulltext::FulltextStore::global(cx);
+        let document = |path: &str, size: u64, text: &str| Document {
+            path: path.to_owned(),
+            size,
+            mtime_ms: 0,
+            pages: 1,
+            text: text.to_owned(),
+            ..Document::default()
+        };
+        store.update(cx, |store, _| {
+            store.ready_for_test(
+                PathBuf::from(r"C:\p"),
+                vec![
+                    document("a.pdf", 100, "the needle"),
+                    document("b.txt", 5, "nothing here"),
+                ],
+            );
+        });
+    });
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("content:needle");
+    wait_until_ticking(cx, &view, "read", |v| !v.content_searching());
+    // Only the PDF has the text.
+    view.update(cx, |v, _| assert_eq!(view_names(v), ["a.pdf"]));
+    // The cursor goes to it: the preview opens it at the page of its hit, and marks it.
+    view.update(cx, |v, cx| v.select_index(0, cx));
+    wait_until_app(cx, &view, "the hit is marked", |v, cx| {
+        v.preview.read(cx).marks_for_test() == Some((0, 1))
+    });
+    wait_drawn(cx, "pane-pdf-mark-0", true);
+    // Asked of the filter's result, as the pane asks on every frame.
+    let hit = view.update(cx, |v, _| v.fulltext_hit(Path::new(r"C:\p\a.pdf")));
+    assert_eq!(
+        hit,
+        Some(FulltextHit {
+            page: 1,
+            needle: Arc::from("needle")
+        })
+    );
+    assert!(
+        view.update(cx, |v, _| v.fulltext_hit(Path::new(r"C:\p\b.txt")))
+            .is_none()
+    );
+}
+
 /// A presentation in the preview pane lists every slide: the embedded thumbnail as the first, the
 /// others as their text.
 #[gpui::test]

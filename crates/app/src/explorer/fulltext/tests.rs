@@ -60,8 +60,8 @@ fn searching(
     }
 }
 
-/// Runs it; what it sent, if anything: the results, and the page of each file's hit.
-fn run(searching: Searching) -> Option<(SearchResults, Pages)> {
+/// Runs it; what it sent, if anything: the results, and where each file's hit is.
+fn run(searching: Searching) -> Option<(SearchResults, FulltextHits)> {
     let (tx, rx) = flume::unbounded();
     searching.run(&tx);
     rx.try_recv().ok()
@@ -107,11 +107,11 @@ fn a_hit_is_listed_with_its_page_and_text_as_the_index_ranks_it() {
 }
 
 /// The page each listed file's first hit is on goes with the results, by the file's path: for
-/// the preview to open it there.
+/// the preview to open it there, and mark what was looked for.
 #[test]
 fn the_page_of_each_hit_goes_with_the_results() {
     let folder = folder_with(&["one.txt", "sub/two.txt"]);
-    let (listed, pages) = run(searching(
+    let (listed, hits) = run(searching(
         folder.path(),
         vec![
             document(
@@ -127,8 +127,9 @@ fn the_page_of_each_hit_goes_with_the_results() {
     ))
     .unwrap();
     assert_eq!(listed.hits.len(), 2);
-    assert_eq!(pages.len(), 2, "only of what is listed");
-    let page = |name: &str| pages.get(&folder.path().join(name)).copied();
+    assert_eq!(hits.pages.len(), 2, "only of what is listed");
+    assert_eq!(hits.needle.as_deref(), Some("needle"));
+    let page = |name: &str| hits.at(&folder.path().join(name)).map(|hit| hit.page);
     assert_eq!(page("one.txt"), Some(2), "the page its hit is on");
     assert_eq!(
         page(&format!("sub{}two.txt", std::path::MAIN_SEPARATOR)),
@@ -178,39 +179,45 @@ fn file(name: &str, size: u64, modified: SystemTime) -> Entry {
 }
 
 /// The filter of a folder's list asks the index of a file it knows as it is now, and of no
-/// other: one changed since, or not in the index, is read as it would be without it.
+/// other: one changed since, or not in the index, is read as it would be without it. Of a file
+/// that has the text, the page its hit is on goes to the preview.
 #[test]
 fn a_file_the_index_knows_as_it_is_now_is_answered_from_it() {
     let folder = folder_with(&["one.txt", "sub/two.txt"]);
     let at = SystemTime::UNIX_EPOCH + Duration::from_millis(5_000);
-    let document = |path: &str| Document {
+    let document = |path: &str, text: &str| Document {
         path: path.to_owned(),
         size: 3,
         mtime_ms: 5_000,
-        text: "the Needle".to_owned(),
+        text: text.to_owned(),
         ..Document::default()
     };
     let cover = Cover {
         root: Arc::from(folder.path()),
         index: Arc::new(Index::new(vec![
-            document("one.txt"),
-            document("sub/two.txt"),
+            document("one.txt", &format!("nothing here{PAGE_BREAK}the Needle")),
+            document("sub/two.txt", "no such text"),
         ])),
     };
     // The indexed folder's own files, as typed whatever the case.
     let indexed = Indexed::new(&cover, folder.path(), "needle").unwrap();
-    assert_eq!(indexed.has(&file("one.txt", 3, at)), Some(true));
-    assert_eq!(indexed.has(&file("one.txt", 4, at)), None, "another size");
     assert_eq!(
-        indexed.has(&file("one.txt", 3, at + Duration::from_millis(1))),
+        indexed.hit(&file("one.txt", 3, at)),
+        Some((true, Some(2))),
+        "the page its hit is on"
+    );
+    assert_eq!(indexed.hit(&file("two.txt", 3, at)), None, "not in it");
+    assert_eq!(indexed.hit(&file("one.txt", 4, at)), None, "another size");
+    assert_eq!(
+        indexed.hit(&file("one.txt", 3, at + Duration::from_millis(1))),
         None,
         "changed since it was read"
     );
-    assert_eq!(indexed.has(&file("new.txt", 3, at)), None, "not in it");
-    // Below it: its files only.
+    assert_eq!(indexed.hit(&file("new.txt", 3, at)), None, "not in it");
+    // Below it: its files only; one without the text says so.
     let below = Indexed::new(&cover, &folder.path().join("sub"), "needle").unwrap();
-    assert_eq!(below.has(&file("two.txt", 3, at)), Some(true));
-    assert_eq!(below.has(&file("one.txt", 3, at)), None);
+    assert_eq!(below.hit(&file("two.txt", 3, at)), Some((false, None)));
+    assert_eq!(below.hit(&file("one.txt", 3, at)), None);
     // Above the indexed folder isn't covered.
     assert!(
         Indexed::new(&cover, folder.path().parent().unwrap(), "needle").is_none(),

@@ -2330,6 +2330,8 @@ const TEST_HOOKS: &[(&str, &str)] = &[
         DRAWN,
     ),
     ("app/explorer/view/context_bar.rs row_debug_for_test", DRAWN),
+    // Added in the toxomo/Arke fork: a folder indexed without a build, which reads the disk.
+    ("app/fulltext.rs ready_for_test", SETS_UP),
     ("app/home.rs card_drag_for_test", MOTION),
     // The field is masked: the window never shows what is in it.
     ("app/net_dialog.rs password_for_test", INSIDE),

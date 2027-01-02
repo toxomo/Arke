@@ -76,6 +76,9 @@ pub(super) struct Filtered {
     similar: usize,
     /// Whether the query could have similar names at all.
     possible: bool,
+    // Added in the toxomo/Arke fork: of a `content:` filter the index answered, the page of each
+    // hit and what was looked for, for the preview (`explorer/fulltext.rs`).
+    pub(super) fulltext: super::fulltext::FulltextHits,
 }
 
 impl Filtered {
@@ -86,6 +89,7 @@ impl Filtered {
             entries: Arc::new(found.entries),
             similar: found.similar,
             possible: iq::has_similar(&query.text),
+            fulltext: super::fulltext::FulltextHits::default(),
         }
     }
 
@@ -163,6 +167,9 @@ struct Match {
     /// Its place among the files read.
     at: usize,
     entry: Entry,
+    // Added in the toxomo/Arke fork: the page (from 1) its hit is on, as the index read it;
+    // `None` for a file read as before, which says nothing of pages.
+    page: Option<u32>,
 }
 
 /// What a content search's reader threads share.
@@ -941,6 +948,9 @@ impl Explorer {
             total: Arc::new(AtomicUsize::new(0)),
         };
         let (tx, rx) = flume::unbounded::<Found>();
+        // Added in the toxomo/Arke fork: the index's hits go to the preview with their pages
+        // (`fulltext_of`).
+        let (folder, needle) = (dir.clone(), query.content_needle().map(Arc::<str>::from));
         let reading = Reading {
             fs: Arc::clone(&self.services.fs),
             matcher,
@@ -974,12 +984,15 @@ impl Explorer {
                     entries: found.iter().map(|m| m.entry.clone()).collect(),
                     similar: found.iter().filter(|m| m.similar).count(),
                 };
+                let fulltext = fulltext_of(&folder, &found, needle.clone());
                 let current = this
                     .update(cx, |this, cx| {
                         if this.filter.inflight.as_ref() != Some(&key) {
                             return false;
                         }
-                        this.filter.result = Some(Filtered::new(key.clone(), &query, hits));
+                        let mut result = Filtered::new(key.clone(), &query, hits);
+                        result.fulltext = fulltext;
+                        this.filter.result = Some(result);
                         if done {
                             this.filter.inflight = None;
                         }
@@ -1042,18 +1055,25 @@ impl Reading {
                         }
                         let path = self.dir.join(&*entry.name);
                         // Added in the toxomo/Arke fork: the index answers for a file it knows as
-                        // it is now; the line isn't shown in the list, so an empty one stands in.
-                        let hit = match self.indexed.as_ref().and_then(|indexed| indexed.has(entry))
-                        {
-                            Some(has) => has.then(String::new),
-                            None => self.matcher.find_in(&*self.fs, &path, &self.cancel),
-                        };
+                        // it is now, with the page its hit is on; a file read as before says
+                        // nothing of pages. The line isn't shown in the list.
+                        let (has, page) =
+                            match self.indexed.as_ref().and_then(|indexed| indexed.hit(entry)) {
+                                Some(found) => found,
+                                None => (
+                                    self.matcher
+                                        .find_in(&*self.fs, &path, &self.cancel)
+                                        .is_some(),
+                                    None,
+                                ),
+                            };
                         self.read.fetch_add(1, Ordering::Relaxed);
-                        if hit.is_some() {
+                        if has {
                             found.store(true, Ordering::Relaxed);
                             let _ = self.tx.send(Found::Match(Match {
                                 similar,
                                 at,
+                                page,
                                 entry: entry.clone(),
                             }));
                         } else if last.elapsed() >= STREAM_EVERY {
@@ -1093,6 +1113,27 @@ fn take(msg: Found, found: &mut Vec<Match>) -> bool {
         }
         Found::Progress => false,
         Found::Done => true,
+    }
+}
+
+// Added in the toxomo/Arke fork: of the files a content search `found`, the ones the index
+// answered for, by their path in `folder`: the page (from 1) of each hit, and what was looked
+// for, for the preview to open a PDF at its hit and mark it (`explorer/fulltext.rs`).
+fn fulltext_of(
+    folder: &Path,
+    found: &[Match],
+    needle: Option<Arc<str>>,
+) -> super::fulltext::FulltextHits {
+    super::fulltext::FulltextHits {
+        needle,
+        pages: found
+            .iter()
+            .filter_map(|found| {
+                found
+                    .page
+                    .map(|page| (folder.join(&*found.entry.name), page))
+            })
+            .collect(),
     }
 }
 
@@ -1178,5 +1219,35 @@ mod tests {
         for t in TypeFilter::ALL {
             assert_eq!(iq::type_state(type_term(t)), FacetState::Preset(t), "{t:?}");
         }
+    }
+
+    // Added in the toxomo/Arke fork: the hits the index answered for go to the preview.
+    #[test]
+    fn hits_the_index_answered_go_to_the_preview_with_their_pages() {
+        let folder = Path::new(r"C:\docs");
+        let found = |name: &str, page: Option<u32>| Match {
+            similar: false,
+            at: 0,
+            entry: Entry::new(name, arke_core::EntryKind::File, 1, None, 0),
+            page,
+        };
+        let hits = fulltext_of(
+            folder,
+            &[
+                found("a.pdf", Some(3)),
+                found("b.txt", None),
+                found("c.pdf", Some(1)),
+            ],
+            Some(Arc::from("needle")),
+        );
+        let hit = hits.at(&folder.join("a.pdf")).expect("the index's hit");
+        assert_eq!((hit.page, &*hit.needle), (3, "needle"));
+        assert_eq!(hits.at(&folder.join("c.pdf")).map(|hit| hit.page), Some(1));
+        // A file read as before has no page, so no hit; nor has one not found.
+        assert!(hits.at(&folder.join("b.txt")).is_none());
+        assert!(hits.at(&folder.join("d.pdf")).is_none());
+        // Nothing was looked for: no hit, pages or not.
+        let none = fulltext_of(folder, &[found("a.pdf", Some(3))], None);
+        assert!(none.at(&folder.join("a.pdf")).is_none());
     }
 }
