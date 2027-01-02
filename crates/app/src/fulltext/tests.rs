@@ -356,3 +356,29 @@ fn the_file_is_merged_with_what_was_added_before_it_was_read(cx: &mut TestAppCon
         );
     });
 }
+
+/// A scan in a folder is indexed through Windows' recognizer: a PDF whose page is a picture is
+/// found by the words in it, as a document with a text layer is. Where Windows has no
+/// recognizer for the user's languages there is nothing to read.
+#[test]
+#[cfg(windows)]
+fn a_scan_is_indexed_through_the_recognizer() {
+    if !crate::platform::Recognizer::available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("a folder");
+    crate::platform::ocr::made::scan_saying(dir.path(), "scan.pdf", "Hello scan")
+        .expect("a scan made");
+    let (documents, _) =
+        build::build(dir.path(), &[], &settings(), &mut || false, &mut |_| {}).expect("a build");
+    let [document] = &documents[..] else {
+        panic!("the one file of the folder: {documents:?}");
+    };
+    assert_eq!(document.path, "scan.pdf");
+    assert_eq!(document.pages, 1);
+    assert!(document.error.is_none(), "{:?}", document.error);
+    let text = document.text.to_uppercase();
+    assert!(text.contains("HELLO") && text.contains("SCAN"), "{text:?}");
+    let found = Index::new(documents).search("scan", &arke_fulltext::search::Options::default());
+    assert_eq!(found.len(), 1);
+}

@@ -62,6 +62,12 @@ features = [
     "ApplicationModel_DataTransfer",
     # PDF previews (Windows.Data.Pdf renders a page into an in-memory stream)
     "Data_Pdf",
+    # A scan in the full-text index is read by Windows' own recognizer (windows/ocr.rs),
+    # from the page as Windows.Data.Pdf renders it
+    "Graphics_Imaging",
+    # The languages the recognizer has (OcrEngine::AvailableRecognizerLanguages)
+    "Globalization",
+    "Media_Ocr",
     # Skip background update downloads on a metered connection (ConnectionCost)
     "Networking_Connectivity",
     "Storage",

@@ -81,6 +81,14 @@ pub(crate) use windows::virtual_drop::VirtualDrop;
 #[cfg(windows)]
 pub(crate) use windows::overlay_host;
 
+// Added in the toxomo/Arke fork: Windows' own recognizer, for the pages of a scan in the
+// full-text index; nowhere else has one, and a scanned page there gives no text.
+#[cfg(windows)]
+pub(crate) use windows::Recognizer;
+// Added in the toxomo/Arke fork: scans for the tests of that index (`ocr::made`).
+#[cfg(all(windows, test))]
+pub(crate) use windows::ocr;
+
 #[cfg(windows)]
 pub(crate) use gpui::SharedTexture;
 /// A ring of textures a video host draws frames into and shares with Arke, which GPUI draws as a

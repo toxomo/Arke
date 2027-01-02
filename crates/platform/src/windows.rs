@@ -42,6 +42,8 @@ pub mod menu;
 pub mod menu_parts;
 pub mod net;
 pub mod network_share;
+// Added in the toxomo/Arke fork: the full-text index.
+pub mod ocr;
 pub mod open_together;
 pub mod open_with;
 pub mod open_with_launcher;

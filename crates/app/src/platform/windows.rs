@@ -69,8 +69,48 @@ pub(crate) use arke_platform::windows::{
     redirection_guard, registry, run_command, shell_drop, shell_new, shell_notify, takeover,
     taskbar_progress, text, to_explorer, tray, viewsite, virtual_desktop, virtual_drop,
 };
+// Added in the toxomo/Arke fork: scans for the tests of the full-text index (`ocr::made`).
+#[cfg(test)]
+pub(crate) use arke_platform::windows::ocr;
 #[cfg(test)]
 pub(crate) use arke_platform::windows::{long_tempdir, set_file_times};
+
+// Added in the toxomo/Arke fork: Windows' own recognizer, for the pages of a PDF that have no
+// text of their own, as the full-text index asks of it (`arke_fulltext::build::Ocr`).
+pub(crate) struct Recognizer;
+
+impl Recognizer {
+    /// Whether Windows has a recognizer for the user's languages, to read a scan with at all.
+    pub(crate) fn available() -> bool {
+        arke_platform::windows::ocr::available()
+    }
+}
+
+impl arke_fulltext::build::Ocr for Recognizer {
+    fn read_pages(
+        &self,
+        path: &Path,
+        pages: &[usize],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Vec<String> {
+        let none = || vec![String::new(); pages.len()];
+        let Some(asked) = pages
+            .iter()
+            .map(|&page| u32::try_from(page).ok())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return none();
+        };
+        match arke_platform::windows::ocr::read_pages(path, &asked, stop) {
+            Ok(read) => read,
+            // Not the file's fault where Windows has no recognizer for its user's languages.
+            Err(why) => {
+                log::info!("the pages of {} weren't read by OCR: {why}", path.display());
+                none()
+            }
+        }
+    }
+}
 
 /// Whether watching a whole drive for changes costs nothing until something changes: here it is
 /// one recursive change notification on the drive's root folder, which reads nothing.

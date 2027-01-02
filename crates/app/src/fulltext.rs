@@ -32,6 +32,25 @@ const SAVE_DELAY: Duration = Duration::from_millis(400);
 /// The file's layout.
 const FILE_VERSION: u32 = 1;
 
+/// What a build reads: the documents, and the pages of a scan through the system's recognizer
+/// (`platform::Recognizer`), where there is one; elsewhere a scanned page gives no text.
+fn settings() -> Settings {
+    #[cfg(windows)]
+    return if crate::platform::Recognizer::available() {
+        Settings {
+            ocr: Some(Arc::new(crate::platform::Recognizer)),
+            ..Settings::default()
+        }
+    } else {
+        log::info!(
+            "Windows has no recognizer for this user's languages: the pages of a scan give no text"
+        );
+        Settings::default()
+    };
+    #[cfg(not(windows))]
+    Settings::default()
+}
+
 /// A folder in the list, as its file keeps it.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Stored {
@@ -464,7 +483,7 @@ impl FulltextStore {
                 let built = build::build(
                     root.as_ref(),
                     before,
-                    &Settings::default(),
+                    &settings(),
                     &mut || stop.load(Ordering::Relaxed),
                     &mut |progress: build::Progress| {
                         done.store(progress.done, Ordering::Relaxed);
